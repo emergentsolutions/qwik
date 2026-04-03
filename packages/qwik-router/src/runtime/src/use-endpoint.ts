@@ -15,6 +15,7 @@ export async function submitAction(
   | {
       status: number;
       result: unknown;
+      redirect?: string;
       loaderHashes?: string[];
       loaderValues?: Record<string, unknown>;
     }
@@ -61,12 +62,14 @@ export async function submitAction(
     const text = await response.text();
     const data = _deserialize<{
       result: unknown;
+      redirect?: string;
       loaderHashes?: string[];
       loaders?: Record<string, unknown>;
     }>(text);
     return {
       status: response.status,
       result: data?.result,
+      redirect: data?.redirect,
       loaderHashes: data?.loaderHashes,
       loaderValues: data?.loaders,
     };
