@@ -2,6 +2,7 @@ import { implicit$FirstArg, isDev, isServer, type QRL } from '@qwik.dev/core';
 import {
   _deserialize,
   _getContextEvent,
+  _injectAsyncSignalValue,
   _resolveContextWithoutSequentialScope,
   _verifySerializable,
   createAsync$,
@@ -193,10 +194,13 @@ const createRouteLoaderSignal = (loader: LoaderInternal, routeLoaderCtx: RouteLo
       if (info && typeof info === 'object' && '__v' in (info as object)) {
         return (info as { __v: unknown }).__v;
       }
-      // If the loader isn't present on the current route, throw so the signal
-      // enters NEEDS_COMPUTATION state (prevents returning stale data)
+      // A loader that's never been on any route we've visited has no fetch path yet —
+      // return whatever value it has (undefined on the very first run). In practice
+      // this branch only fires on the initial client-side read for a loader that
+      // wasn't prefilled by SSR; normal navs leave stale entries in loaderPaths so
+      // this compute only runs when there's a fresh path to fetch against.
       if (!routePath) {
-        throw new Error(`Loader ${id} not available on current route`);
+        return previous;
       }
 
       // Filter search params: only include allowed params and skip fetch if unchanged
@@ -244,6 +248,7 @@ const createRouteLoaderSignal = (loader: LoaderInternal, routeLoaderCtx: RouteLo
     {
       serializationStrategy: loader.__serializationStrategy,
       interval: getLoaderInterval(loader.__expires, loader.__poll),
+      allowStale: loader.__allowStale,
     }
   );
 };
@@ -266,6 +271,7 @@ const getLoaderOptions = (rest: (LoaderOptions | DataValidator)[]) => {
   let poll: boolean | undefined;
   let eTag: LoaderOptions['eTag'] | undefined;
   let search: string[] | undefined;
+  let allowStale = true;
   const validators: DataValidator[] = [];
 
   if (rest.length === 1) {
@@ -291,6 +297,11 @@ const getLoaderOptions = (rest: (LoaderOptions | DataValidator)[]) => {
         }
         if (options.search) {
           search = options.search;
+        } else if (globalThis.__STRICT_LOADERS__) {
+          search = [];
+        }
+        if (options.allowStale === false) {
+          allowStale = false;
         }
       }
     }
@@ -305,6 +316,7 @@ const getLoaderOptions = (rest: (LoaderOptions | DataValidator)[]) => {
     poll,
     eTag,
     search,
+    allowStale,
   };
 };
 
@@ -372,19 +384,21 @@ export function getRouteLoaderCtx(requestEv: RequestEventBase): RouteLoaderCtx {
   return ctx;
 }
 
-/** Update the loader paths store on client-side navigation. */
+/**
+ * Update the loader paths store on client-side navigation.
+ *
+ * Only adds/updates entries for loaders present on the new route. Entries for loaders that are NOT
+ * on the new route are left untouched — their AsyncSignals keep their prior values, and no track()
+ * fires to invalidate them. If the user navigates back to a route where the loader IS present, the
+ * path updates and the signal re-fetches. This is the "stale is fine by default" contract: readers
+ * see old data until new data arrives.
+ */
 export const updateRouteLoaderCtx = (
   ctx: RouteLoaderCtx,
   loaderPaths: Record<string, string> | undefined,
   pageUrl: URL
 ) => {
   ctx.pageUrl = pageUrl;
-  for (const key of Object.keys(ctx.loaderPaths)) {
-    if (!loaderPaths?.[key]) {
-      ctx.loaderPaths[key] = undefined;
-    }
-  }
-  // Add/update paths
   if (loaderPaths) {
     for (const [key, value] of Object.entries(loaderPaths)) {
       ctx.loaderPaths[key] = value;
@@ -430,13 +444,14 @@ export const ensureRouteLoaderSignals = (
 };
 
 /**
- * Inject a pre-loaded value into an AsyncSignal while preserving track() subscriptions. Uses
- * invalidate({ __v }) + $computeIfNeeded$() so the compute function runs synchronously, registers
- * subscriptions via track(), and returns the pre-loaded value without fetching.
+ * Inject a pre-loaded value into an AsyncSignal while preserving track() subscriptions. Delegates
+ * to the core helper which calls invalidate({ __v }) + $computeIfNeeded$() so the compute function
+ * runs synchronously, registers subscriptions via track(), and returns the pre-loaded value without
+ * fetching. Must go through the core helper because $computeIfNeeded$ is mangled in core builds and
+ * not directly callable from this package.
  */
 export const setLoaderSignalValue = (signal: AsyncSignal<unknown>, value: unknown) => {
-  signal.invalidate({ __v: value });
-  (signal as any).$computeIfNeeded$();
+  _injectAsyncSignalValue(signal, value);
 };
 
 export const resolveRouteLoaderByHash = (
@@ -499,7 +514,8 @@ export const routeLoaderQrl = ((
   loaderQrl: QRL<(event: RequestEventLoader) => unknown>,
   ...rest: (LoaderOptions | DataValidator)[]
 ): LoaderInternal => {
-  const { validators, serializationStrategy, expires, poll, eTag, search } = getLoaderOptions(rest);
+  const { validators, serializationStrategy, expires, poll, eTag, search, allowStale } =
+    getLoaderOptions(rest);
 
   function loader() {
     const state = _resolveContextWithoutSequentialScope(RouteStateContext)!;
@@ -518,11 +534,38 @@ export const routeLoaderQrl = ((
   loader.__poll = poll ?? false;
   loader.__eTag = eTag;
   loader.__search = search;
+  loader.__allowStale = allowStale;
   Object.freeze(loader);
   return loader;
 }) as LoaderConstructorQRL;
 
-/** @public */
+/**
+ * Define a route loader that fetches data before the route renders.
+ *
+ * Route loaders run on the server during SSR and return data as an `AsyncSignal`. On the client,
+ * loaders automatically re-fetch when the route changes (SPA navigation). Each loader gets its own
+ * JSON endpoint (`q-loader-{id}.{hash}.json`), so only the loaders present on the target route are
+ * fetched.
+ *
+ * **Important:** Route loader data uses Qwik's custom serialization format, not standard JSON. This
+ * means the data supports features like circular references, Dates, and other non-JSON types, but
+ * it cannot be consumed by external clients expecting plain JSON.
+ *
+ * ## Options
+ *
+ * - `search: string[]` — Allowlist of URL search params the loader depends on. Only listed params are
+ *   sent in the request and changes to other params are ignored. `search: []` means no search
+ *   params are sent and only route path changes trigger a re-fetch.
+ * - `allowStale: false` — Clears the previous value when re-fetching, so components see a loading
+ *   state instead of stale data during navigation. Useful when old data would be confusing.
+ * - `eTag` — Enable ETag-based caching. Can be `true` (auto-hash), a string, or a function.
+ * - `expires` / `poll` — Control client-side caching and polling behavior.
+ *
+ * The `strictLoaders` Vite plugin option applies `search: []` globally for all loaders that don't
+ * specify an explicit `search` option.
+ *
+ * @public
+ */
 export const routeLoader$: LoaderConstructor = /*#__PURE__*/ implicit$FirstArg(routeLoaderQrl);
 
 async function runValidators(

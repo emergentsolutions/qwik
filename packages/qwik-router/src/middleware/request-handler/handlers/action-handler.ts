@@ -104,15 +104,14 @@ export function actionHandler(
     }
     requestEv.sharedMap.set('@actionResult', actionResult);
 
-    let responseData: Record<string, unknown>;
+    const responseData: Record<string, unknown> = {
+      result: actionResult,
+    };
 
     if (action.__invalidate) {
       // Action specifies which loaders to invalidate — send only hashes, client re-fetches
-      responseData = {
-        result: actionResult,
-        loaderHashes: action.__invalidate,
-      };
-    } else {
+      responseData.loaderHashes = action.__invalidate;
+    } else if (!globalThis.__STRICT_LOADERS__) {
       // No invalidate list — re-run ALL loaders and send their values back.
       // Store in request's loaderValues so cross-loader resolveValue() works.
       const loaderValues = getRouteLoaderValues(requestEv);
@@ -125,10 +124,7 @@ export function actionHandler(
           );
         })
       );
-      responseData = {
-        result: actionResult,
-        loaders: loaderValues,
-      };
+      responseData.loaders = loaderValues;
     }
 
     const serialized = await _serialize(responseData);
