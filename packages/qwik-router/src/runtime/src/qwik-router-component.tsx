@@ -229,6 +229,20 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         }
       : undefined
   );
+  const actionDataSignal = useSignal<
+    { action?: string; actionResult?: unknown; status: number } | undefined
+  >(
+    currentActionId
+      ? {
+          action: currentActionId,
+          actionResult: currentActionResult,
+          status:
+            currentActionResult instanceof ServerError
+              ? currentActionResult.status
+              : env.response.status,
+        }
+      : undefined
+  );
   const registerPreventNav = $((fn$: QRL<PreventNavigateCallback>) => {
     if (!isBrowser) {
       return;
@@ -421,6 +435,41 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
   useContextProvider(RouteActionContext, actionState);
   useContextProvider<any>(RoutePreventNavigateContext, registerPreventNav);
 
+  /**
+   * Head task — decoupled from nav so navigation commits instantly. Only runs on the client; on the
+   * server we await it before rendering.
+   *
+   * Triggered by contentInternal.trigger() inside navigate(), and by loader signal subscriptions
+   * from resolveHead's .value reads.
+   */
+  useTask$(
+    ({ track }) => {
+      const contentModules = track(contentInternal);
+      const actionData = track(actionDataSignal);
+      // This is the async head update, we only run it on the client
+      if (isServer || !contentModules) {
+        return;
+      }
+      const head = track(() =>
+        resolveHead(
+          actionData,
+          loaderState,
+          routeLocation,
+          contentModules,
+          getLocale(''),
+          serverHead
+        )
+      );
+      documentHead.links = head.links;
+      documentHead.meta = head.meta;
+      documentHead.styles = head.styles;
+      documentHead.scripts = head.scripts;
+      documentHead.title = head.title;
+      documentHead.frontmatter = head.frontmatter;
+    },
+    { deferUpdates: false }
+  );
+
   useTask$(
     async ({ track }) => {
       const container = _getContextContainer();
@@ -573,37 +622,37 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
 
       routeInternal.untrackedValue = { type: navType, dest: trackUrl };
 
-      // Resolve the head after routeLocation is updated. Wrapped in retryOnPromise
-      // because loader signal `.value` reads may throw a compute promise on the client
-      // when a signal is still loading — retryOnPromise awaits it and re-invokes.
-      const resolvedHead = await retryOnPromise(() =>
-        resolveHead(
-          actionData,
-          loaderState,
-          routeLocation,
-          contentModules,
-          getLocale(''),
-          serverHead
-        )
-      );
-
       // Update content.
       // IMPORTANT: contentInternal must use .untrackedValue, NOT .value. Subscribers
-      // (RouterOutlet, future head task) are fired later by contentInternal.trigger()
+      // (RouterOutlet, head task) are fired later by contentInternal.trigger()
       // inside navigate(), which runs inside the view-transition's update callback.
       // Using .value here would fire subscribers before startViewTransition captures
       // the old DOM, breaking view transitions (the update callback never gets invoked).
       content.headings = pageModule.headings;
       content.menu = $menu$;
       contentInternal.untrackedValue = noSerialize(contentModules);
+      actionDataSignal.value = actionData;
 
-      // Update document head
-      documentHead.links = resolvedHead.links;
-      documentHead.meta = resolvedHead.meta;
-      documentHead.styles = resolvedHead.styles;
-      documentHead.scripts = resolvedHead.scripts;
-      documentHead.title = resolvedHead.title;
-      documentHead.frontmatter = resolvedHead.frontmatter;
+      if (isServer) {
+        // Resolve the head after routeLocation is updated. Wrapped in retryOnPromise
+        // because loader signal `.value` reads may throw a compute promise on the client
+        // when a signal is still loading — retryOnPromise awaits it and re-invokes.
+        const resolvedHead = resolveHead(
+          actionData,
+          loaderState,
+          routeLocation,
+          contentModules,
+          getLocale(''),
+          serverHead
+        );
+        // Update document head
+        documentHead.links = resolvedHead.links;
+        documentHead.meta = resolvedHead.meta;
+        documentHead.styles = resolvedHead.styles;
+        documentHead.scripts = resolvedHead.scripts;
+        documentHead.title = resolvedHead.title;
+        documentHead.frontmatter = resolvedHead.frontmatter;
+      }
 
       if (isBrowser) {
         let scrollState: ScrollState | undefined;
@@ -810,8 +859,14 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
           } else {
             clientNavigate(window, navType, prevUrl, trackUrl, replaceState);
           }
+          console.log('[navigate] triggering contentInternal + waiting for render', trackUrl.href);
           contentInternal.trigger();
-          return _waitUntilRendered(container!);
+          const p = _waitUntilRendered(container!);
+          p.then(
+            () => console.log('[navigate] render resolved', trackUrl.href),
+            (e: unknown) => console.log('[navigate] render rejected', trackUrl.href, e)
+          );
+          return p;
         };
 
         const _waitNextPage = () => {
