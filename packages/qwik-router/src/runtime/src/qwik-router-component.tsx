@@ -1,3 +1,35 @@
+/**
+ * Qwik Router Component
+ *
+ * This file contains the main Qwik Router component, which initializes the router and provides the
+ * necessary context for it to work. It also contains the logic for handling navigation, including
+ * updating the URL, managing scroll restoration, and resolving document head changes.
+ *
+ * Note: This component is designed to work both on the server and the client. During server-side
+ * rendering (SSR), it initializes the router state based on the URL and route data provided by the
+ * server environment. On the client, it handles navigation events and updates the router state
+ * accordingly.
+ *
+ * SSR is _required_ for the initial load.
+ *
+ * The flow of navigation is as follows:
+ *
+ * 1. During SSR, the server environment parses the initial URL and collects the route data.
+ * 2. It runs the middleware hooks (`onRequest`, `onGet`, `onPost`, etc.), and responds to q-loader,
+ *    action$ and server$ requests.
+ * 3. If SSR is deemed appropriate, the route data is provided via `useServerData` and this component
+ *    uses it to initialize the router contexts, register Tasks, and render the Slot. This component
+ *    will never render again.
+ * 4. Then, slotted components like `<DocumentHeadTags />` and `<RouterOutlet />` can consume the route
+ *    data to render the page.
+ * 5. On the client, when a navigation event occurs, this calls `goto()`, which updates the URL in the
+ *    same tick, loads the route data and adjusts the router context.
+ * 6. The changed contexts trigger the slotted components to re-render with the new route data.
+ *
+ * Since the head data can depend on route loaders and they get their data asynchronously and can
+ * update without navigation, the head is resolved in a separate Task that tracks the relevant
+ * signals.
+ */
 import * as qwikRouterConfig from '@qwik-router-config';
 import {
   $,
@@ -22,9 +54,9 @@ import {
   _waitUntilRendered,
   createAsync$,
   forceStoreEffects,
-  _retryOnPromise as retryOnPromise,
   type AsyncSignal,
   type ClientContainer,
+  type NoSerialize,
   type ValueOrPromise,
 } from '@qwik.dev/core/internal';
 import { clientNavigate } from './client-navigate';
@@ -56,7 +88,7 @@ import spaInit from './spa-init';
 import {
   ensureRouteLoaderSignals,
   setLoaderSignalValue,
-  updateRouteLoaderCtx,
+  updateRouteLoaderPaths,
 } from './route-loaders';
 import type {
   Action,
@@ -71,6 +103,7 @@ import type {
   Loader,
   LoaderInternal,
   MutableRouteLocation,
+  NavigationType,
   PageModule,
   PreventNavigateCallback,
   ResolvedDocumentHead,
@@ -125,6 +158,19 @@ const preventNav: {
 // Track navigations during prevent so we don't overwrite.
 // We need to use an object so we can write into it from qrls.
 const internalState = { navCount: 0 };
+
+const getScroller = () => {
+  let scroller = document.getElementById(QWIK_ROUTER_SCROLLER);
+  if (!scroller) {
+    scroller = document.getElementById(QWIK_CITY_SCROLLER);
+    if (scroller && isDev) {
+      console.warn(
+        `Please update your scroller ID to "${QWIK_ROUTER_SCROLLER}" as "${QWIK_CITY_SCROLLER}" is deprecated and will be removed in V3`
+      );
+    }
+  }
+  return scroller ?? document.documentElement;
+};
 
 /**
  * @public
@@ -208,6 +254,22 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
 
   const contentInternal = useSignal<ContentStateInternal>();
 
+  /**
+   * Non-serializable navigation context passed from the nav task to the head+commit task. Only the
+   * data that can't be derived from existing stores/signals.
+   */
+  const navContext = useSignal<
+    NoSerialize<{
+      routeName: string;
+      navType: NavigationType;
+      replaceState: boolean | undefined;
+      shouldForcePrevUrl: boolean;
+      shouldForceUrl: boolean;
+      shouldForceParams: boolean;
+      navCount: number;
+    }>
+  >();
+
   const httpStatus = useSignal({
     status: env.response.status,
     message: env.loadedRoute.$notFound$
@@ -235,11 +297,8 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
     currentActionId
       ? {
           action: currentActionId,
-          actionResult: currentActionResult,
-          status:
-            currentActionResult instanceof ServerError
-              ? currentActionResult.status
-              : env.response.status,
+          actionResult: currentAction,
+          status: env.response.status,
         }
       : undefined
   );
@@ -282,19 +341,14 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
     };
   });
 
-  const getScroller = $(() => {
-    let scroller = document.getElementById(QWIK_ROUTER_SCROLLER);
-    if (!scroller) {
-      scroller = document.getElementById(QWIK_CITY_SCROLLER);
-      if (scroller && isDev) {
-        console.warn(
-          `Please update your scroller ID to "${QWIK_ROUTER_SCROLLER}" as "${QWIK_CITY_SCROLLER}" is deprecated and will be removed in V3`
-        );
-      }
-    }
-    return scroller ?? document.documentElement;
-  });
-
+  /**
+   * This is the `nav()` function that `useNavigation()` returns. It is also used internally for SPA
+   * navigations and is provided in context for use in loaders and actions.
+   *
+   * Note: when goto is called, the address bar change must happen in the same tick for Safari to
+   * treat it as a user-initiated navigation and allow scroll restoration to work. For this reason,
+   * make sure to change the address bar before awaiting anything.
+   */
   const goto: RouteNavigate = $(async (path, opt) => {
     const {
       type = 'link',
@@ -366,7 +420,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         }
 
         // Always scroll on same-page popstates, #hash clicks, or links.
-        const scroller = await getScroller();
+        const scroller = getScroller();
 
         restoreScroll(type, dest, new URL(location.href), scroller, getScrollHistory());
 
@@ -389,7 +443,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
     if (isBrowser && type === 'link' && !forceReload) {
       // WebKit on iOS may treat async pushState() calls as skippable history entries.
       // Commit the navigation entry while the original tap/click is still active.
-      const scroller = await getScroller();
+      const scroller = getScroller();
 
       window._qRouterScrollEnabled = false;
       clearTimeout(window._qRouterScrollDebounce);
@@ -435,44 +489,8 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
   useContextProvider(RouteActionContext, actionState);
   useContextProvider<any>(RoutePreventNavigateContext, registerPreventNav);
 
-  /**
-   * Head task — decoupled from nav so navigation commits instantly. Only runs on the client; on the
-   * server we await it before rendering.
-   *
-   * Triggered by contentInternal.trigger() inside navigate(), and by loader signal subscriptions
-   * from resolveHead's .value reads.
-   */
-  useTask$(
-    ({ track }) => {
-      const contentModules = track(contentInternal);
-      const actionData = track(actionDataSignal);
-      // This is the async head update, we only run it on the client
-      if (isServer || !contentModules) {
-        return;
-      }
-      const head = track(() =>
-        resolveHead(
-          actionData,
-          loaderState,
-          routeLocation,
-          contentModules,
-          getLocale(''),
-          serverHead
-        )
-      );
-      documentHead.links = head.links;
-      documentHead.meta = head.meta;
-      documentHead.styles = head.styles;
-      documentHead.scripts = head.scripts;
-      documentHead.title = head.title;
-      documentHead.frontmatter = head.frontmatter;
-    },
-    { deferUpdates: false }
-  );
-
   useTask$(
     async ({ track }) => {
-      const container = _getContextContainer();
       const navigation = track(routeInternal);
       const action = track(actionState);
 
@@ -513,7 +531,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         try {
           loadedRoute = await loadRoutePromise;
         } catch (e) {
-          console.error(e);
+          console.error(`Could not load route ${trackUrl.pathname}, reloading:`, e);
           window.location.href = trackUrl.href;
           return;
         }
@@ -547,7 +565,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
 
           // Apply loader updates from action result via setLoaderSignalValue.
           // This preserves track() subscriptions for future re-computations.
-          if (result.loaderValues && Object.keys(result.loaderValues).length > 0) {
+          if (result.loaderValues) {
             for (const [id, value] of Object.entries(result.loaderValues)) {
               const signal = loaderState[id];
               if (signal) {
@@ -565,12 +583,16 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
 
       const { $routeName$, $params$, $mods$, $menu$, $notFound$ } = loadedRoute;
       const contentModules = $mods$ as ContentModule[];
-      updateRouteLoaderCtx(routeLoaderCtx, loadedRoute.$loaderPaths$, trackUrl);
+      updateRouteLoaderPaths(routeLoaderCtx, loadedRoute.$loaderPaths$, trackUrl);
       const routeLoaders = ensureRouteLoaderSignals(contentModules, loaderState, routeLoaderCtx);
-      if (!isServer && routeLoaders.length > 0) {
-        await Promise.all(
-          routeLoaders.map((loader) => loaderState[loader.__id]?.promise().catch(() => {}))
-        );
+      if (routeLoaders.length > 0) {
+        // Trigger loader signals to fetch data for the new route
+        // No await because we want to render ASAP; loaders will update the page when they resolve
+        for (let i = 0; i < routeLoaders.length; i++) {
+          const loader = routeLoaders[i];
+          // trigger load
+          loaderState[loader.__id].untrackedLoading;
+        }
       }
       if (internalState.navCount !== navCountBefore) {
         return;
@@ -633,293 +655,151 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       contentInternal.untrackedValue = noSerialize(contentModules);
       actionDataSignal.value = actionData;
 
-      if (isServer) {
-        // Resolve the head after routeLocation is updated. Wrapped in retryOnPromise
-        // because loader signal `.value` reads may throw a compute promise on the client
-        // when a signal is still loading — retryOnPromise awaits it and re-invokes.
-        const resolvedHead = resolveHead(
+      // hand off to next tasks
+      navContext.value = noSerialize({
+        routeName: $routeName$,
+        navType,
+        replaceState,
+        shouldForcePrevUrl,
+        shouldForceUrl,
+        shouldForceParams,
+      });
+    },
+    // We should only wait for head calculation to complete on the server
+    { deferUpdates: isServer }
+  );
+
+  /**
+   * Calc head. This is in a separate task so that loader updates can trigger head recalculation
+   * without re-running the navigation logic.
+   *
+   * Note that on the server these tasks run sequentially.
+   */
+  useTask$(
+    ({ track }) => {
+      const contentModules = track(contentInternal);
+      if (!contentModules) {
+        return;
+      }
+      const actionData = track(actionDataSignal);
+
+      // Resolve head — this might throw a promise so keep it near the top of the function
+      const head = track(() =>
+        resolveHead(
           actionData,
           loaderState,
           routeLocation,
           contentModules,
           getLocale(''),
           serverHead
-        );
-        // Update document head
-        documentHead.links = resolvedHead.links;
-        documentHead.meta = resolvedHead.meta;
-        documentHead.styles = resolvedHead.styles;
-        documentHead.scripts = resolvedHead.scripts;
-        documentHead.title = resolvedHead.title;
-        documentHead.frontmatter = resolvedHead.frontmatter;
-      }
-
-      if (isBrowser) {
-        let scrollState: ScrollState | undefined;
-        if (navType === 'popstate') {
-          scrollState = getScrollHistory();
-        }
-        const scroller = await getScroller();
-
-        if (
-          (navigation.scroll &&
-            (!navigation.forceReload || !isSamePath(trackUrl, prevUrl)) &&
-            (navType === 'link' || navType === 'popstate')) ||
-          // Action might have responded with a redirect.
-          (navType === 'form' && !isSamePath(trackUrl, prevUrl))
-        ) {
-          // Mark next DOM render to scroll.
-          (document as any).__q_scroll_restore__ = () =>
-            restoreScroll(navType, trackUrl, prevUrl, scroller, scrollState);
-        }
-
-        // See also spa-init.ts
-        if (!window._qRouterSPA) {
-          // only add event listener once
-          window._qRouterSPA = true;
-          history.scrollRestoration = 'manual';
-
-          window.addEventListener('popstate', () => {
-            // Disable scroll handler eagerly to prevent overwriting history.state.
-            window._qRouterScrollEnabled = false;
-            clearTimeout(window._qRouterScrollDebounce);
-
-            goto(location.href, {
-              type: 'popstate',
-            });
-          });
-
-          window.removeEventListener('popstate', window._qRouterInitPopstate!);
-          window._qRouterInitPopstate = undefined;
-
-          // Browsers natively will remember scroll on ALL history entries, incl. custom pushState.
-          // Devs could push their own states that we can't control.
-          // If a user doesn't initiate scroll after, it will not have any scrollState.
-          // We patch these to always include scrollState.
-          // TODO Block this after Navigation API PR, browsers that support it have a Navigation API solution.
-          if (!window._qRouterHistoryPatch) {
-            window._qRouterHistoryPatch = true;
-            const pushState = history.pushState;
-            const replaceState = history.replaceState;
-
-            const prepareState = (state: any) => {
-              if (state === null || typeof state === 'undefined') {
-                state = {};
-              } else if (state?.constructor !== Object) {
-                state = { _data: state };
-
-                if (isDev) {
-                  console.warn(
-                    'In a Qwik SPA context, `history.state` is used to store scroll state. ' +
-                      'Direct calls to `pushState()` and `replaceState()` must supply an actual Object type. ' +
-                      'We need to be able to automatically attach the scroll state to your state object. ' +
-                      'A new state object has been created, your data has been moved to: `history.state._data`'
-                  );
-                }
-              }
-
-              state._qRouterScroll = state._qRouterScroll || currentScrollState(scroller);
-              return state;
-            };
-
-            history.pushState = (state, title, url) => {
-              state = prepareState(state);
-              return pushState.call(history, state, title, url);
-            };
-
-            history.replaceState = (state, title, url) => {
-              state = prepareState(state);
-              return replaceState.call(history, state, title, url);
-            };
-          }
-
-          // Chromium and WebKit fire popstate+hashchange for all #anchor clicks,
-          // ... even if the URL is already on the #hash.
-          // Firefox only does it once and no more, but will still scroll. It also sets state to null.
-          // Any <a> tags w/ #hash href will break SPA state in Firefox.
-          // We patch these events and direct them to Link pipeline during SPA.
-          document.addEventListener('click', (event) => {
-            if (event.defaultPrevented) {
-              return;
-            }
-
-            const target = (event.target as HTMLElement).closest('a[href]');
-
-            if (target && !target.hasAttribute('preventdefault:click')) {
-              const href = target.getAttribute('href')!;
-              const prev = new URL(location.href);
-              const dest = new URL(href, prev);
-              // Patch only same-page anchors.
-              if (isSameOrigin(dest, prev) && isSamePath(dest, prev)) {
-                event.preventDefault();
-
-                // Simulate same-page (no hash) anchor reload.
-                // history.scrollRestoration = 'manual' makes these not scroll.
-                if (!dest.hash && !dest.href.endsWith('#')) {
-                  if (dest.href !== prev.href) {
-                    history.pushState(null, '', dest);
-                  }
-
-                  window._qRouterScrollEnabled = false;
-                  clearTimeout(window._qRouterScrollDebounce);
-                  saveScrollHistory({
-                    ...currentScrollState(scroller),
-                    x: 0,
-                    y: 0,
-                  });
-                  location.reload();
-                  return;
-                }
-
-                goto(target.getAttribute('href')!);
-              }
-            }
-          });
-
-          document.removeEventListener('click', window._qRouterInitAnchors!);
-          window._qRouterInitAnchors = undefined;
-
-          // TODO Remove block after Navigation API PR.
-          // Calling `history.replaceState` during `visibilitychange` in Chromium will nuke BFCache.
-          // Only Chromium 96 - 101 have BFCache without Navigation API. (<1% of users)
-          if (!(window as any).navigation) {
-            // Commit scrollState on refresh, cross-origin navigation, mobile view changes, etc.
-            document.addEventListener(
-              'visibilitychange',
-              () => {
-                if (
-                  (window._qRouterScrollEnabled || window._qCityScrollEnabled) &&
-                  document.visibilityState === 'hidden'
-                ) {
-                  if (window._qCityScrollEnabled) {
-                    console.warn(
-                      '"_qCityScrollEnabled" is deprecated. Use "_qRouterScrollEnabled" instead.'
-                    );
-                  }
-                  // Last & most reliable point to commit state.
-                  // Do not clear timeout here in case debounce gets to run later.
-                  const scrollState = currentScrollState(scroller);
-                  saveScrollHistory(scrollState);
-                }
-              },
-              { passive: true }
-            );
-
-            document.removeEventListener('visibilitychange', window._qRouterInitVisibility!);
-            window._qRouterInitVisibility = undefined;
-          }
-
-          window.addEventListener(
-            'scroll',
-            () => {
-              // TODO: remove "_qCityScrollEnabled" condition in v3
-              if (!window._qRouterScrollEnabled && !window._qCityScrollEnabled) {
-                return;
-              }
-
-              clearTimeout(window._qRouterScrollDebounce);
-              window._qRouterScrollDebounce = setTimeout(() => {
-                const scrollState = currentScrollState(scroller);
-                saveScrollHistory(scrollState);
-                // Needed for e2e debounceDetector.
-                window._qRouterScrollDebounce = undefined;
-              }, 200);
-            },
-            { passive: true }
-          );
-
-          removeEventListener('scroll', window._qRouterInitScroll!);
-          window._qRouterInitScroll = undefined;
-
-          // Cache SPA recovery script.
-          spaInit.resolve();
-        }
-
-        if (navType !== 'popstate') {
-          window._qRouterScrollEnabled = false;
-          clearTimeout(window._qRouterScrollDebounce);
-
-          if (!navigation.historyUpdated) {
-            // Save the final scroll state before pushing new state.
-            // Upgrades/replaces state with scroll pos on nav as needed.
-            const scrollState = currentScrollState(scroller);
-            saveScrollHistory(scrollState);
-          }
-        }
-
-        const navigate = () => {
-          if (navigation.historyUpdated) {
-            const currentPath = location.pathname + location.search + location.hash;
-            const nextPath = toPath(trackUrl);
-            if (currentPath !== nextPath) {
-              // The history entry was already created under the original user gesture.
-              // We only normalize the current entry here once async navigation resolves.
-              history.replaceState(history.state, '', nextPath);
-            }
-          } else {
-            clientNavigate(window, navType, prevUrl, trackUrl, replaceState);
-          }
-          console.log('[navigate] triggering contentInternal + waiting for render', trackUrl.href);
-          contentInternal.trigger();
-          const p = _waitUntilRendered(container!);
-          p.then(
-            () => console.log('[navigate] render resolved', trackUrl.href),
-            (e: unknown) => console.log('[navigate] render rejected', trackUrl.href, e)
-          );
-          return p;
-        };
-
-        const _waitNextPage = () => {
-          if (isServer || props?.viewTransition === false) {
-            return navigate();
-          } else {
-            const viewTransition = startViewTransition({
-              update: navigate,
-              types: ['qwik-navigation'],
-            });
-            if (!viewTransition) {
-              return Promise.resolve();
-            }
-            return viewTransition.ready;
-          }
-        };
-        _waitNextPage()
-          .catch((err) => {
-            // If the view transition fails, navigate to the page anyway
-            navigate();
-            if (err instanceof DOMException && err.name === 'TimeoutError') {
-              throw new Error(
-                'View transition timed out. This can happen if you have "disableCache" in your browser devtools enabled.'
-              );
-            }
-            // Re-throw the error on console
-            throw err;
-          })
-          .finally(() => {
-            (container as ClientContainer).element.setAttribute?.(Q_ROUTE, $routeName$);
-            const scrollState = currentScrollState(scroller);
-            saveScrollHistory(scrollState);
-            window._qRouterScrollEnabled = true;
-            if (isBrowser) {
-              callRestoreScrollOnDocument();
-            }
-
-            if (shouldForcePrevUrl) {
-              forceStoreEffects(routeLocation, 'prevUrl');
-            }
-            if (shouldForceUrl) {
-              forceStoreEffects(routeLocation, 'url');
-            }
-            if (shouldForceParams) {
-              forceStoreEffects(routeLocation, 'params');
-            }
-            routeLocation.isNavigating = false;
-            navResolver.r?.();
-          });
-      }
+        )
+      );
+      documentHead.links = head.links;
+      documentHead.meta = head.meta;
+      documentHead.styles = head.styles;
+      documentHead.scripts = head.scripts;
+      documentHead.title = head.title;
+      documentHead.frontmatter = head.frontmatter;
     },
-    // We should only wait for navigation to complete on the server
     { deferUpdates: isServer }
+  );
+
+  /** Actual navigation */
+  useTask$(
+    ({ track }) => {
+      const nav = track(navContext);
+      if (isServer || !nav) {
+        return;
+      }
+
+      const container = _getContextContainer();
+      const navigation = track(routeInternal);
+
+      const { navType, replaceState, routeName } = nav;
+      const trackUrl = routeLocation.url;
+      // prevUrl is only assigned when the path changes (see nav task). On the first SPA nav
+      // after SSR, or on same-path/hash-only navs, prevUrl is undefined — fall back to
+      // trackUrl so isSamePath() returns true and scroll/history logic no-ops correctly.
+      const prevUrl = routeLocation.prevUrl ?? trackUrl;
+
+      const scroller = getScroller();
+      // Scroll restore setup — must happen before navigation commits
+      let scrollState: ScrollState | undefined;
+      if (navType === 'popstate') {
+        scrollState = getScrollHistory();
+      }
+      if (
+        (navigation.scroll &&
+          (!navigation.forceReload || !isSamePath(trackUrl, prevUrl)) &&
+          (navType === 'link' || navType === 'popstate')) ||
+        // Action might have responded with a redirect.
+        (navType === 'form' && !isSamePath(trackUrl, prevUrl))
+      ) {
+        // Mark next DOM render to scroll.
+        (document as any).__q_scroll_restore__ = () =>
+          restoreScroll(navType, trackUrl, prevUrl, scroller, scrollState);
+      }
+
+      initializeSPA(goto, scroller);
+
+      if (navType !== 'popstate') {
+        window._qRouterScrollEnabled = false;
+        clearTimeout(window._qRouterScrollDebounce);
+
+        if (!navigation.historyUpdated) {
+          // Save the final scroll state before pushing new state.
+          // Upgrades/replaces state with scroll pos on nav as needed.
+          const scrollState = currentScrollState(scroller);
+          saveScrollHistory(scrollState);
+        }
+      }
+
+      const navigate = () => {
+        if (navigation.historyUpdated) {
+          const currentPath = location.pathname + location.search + location.hash;
+          const nextPath = toPath(trackUrl);
+          if (currentPath !== nextPath) {
+            // The history entry was already created under the original user gesture.
+            // We only normalize the current entry here once async navigation resolves.
+            history.replaceState(history.state, '', nextPath);
+          }
+        } else {
+          clientNavigate(window, navType, prevUrl, trackUrl, replaceState);
+        }
+        contentInternal.trigger();
+        return _waitUntilRendered(container!);
+      };
+
+      const _waitNextPage = () => {
+        if (props?.viewTransition === false || !('viewTransition' in document)) {
+          return navigate();
+        }
+        return startViewTransition({
+          update: navigate,
+          types: ['qwik-navigation'],
+        });
+      };
+      _waitNextPage().finally(() => {
+        (container as ClientContainer).element.setAttribute?.(Q_ROUTE, routeName);
+        const scrollState = currentScrollState(scroller);
+        saveScrollHistory(scrollState);
+        window._qRouterScrollEnabled = true;
+        callRestoreScrollOnDocument();
+
+        if (nav.shouldForcePrevUrl) {
+          forceStoreEffects(routeLocation, 'prevUrl');
+        }
+        if (nav.shouldForceUrl) {
+          forceStoreEffects(routeLocation, 'url');
+        }
+        if (nav.shouldForceParams) {
+          forceStoreEffects(routeLocation, 'params');
+        }
+        routeLocation.isNavigating = false;
+        navResolver.r?.();
+      });
+    },
+    { deferUpdates: false }
   );
 };
 
@@ -1123,4 +1003,168 @@ export interface ClientSPAWindow extends Window {
   _qRouterInitVisibility?: () => void;
   _qRouterInitScroll?: () => void;
   _qcs?: boolean;
+}
+
+// See also spa-init.ts
+function initializeSPA(goto: RouteNavigate, scroller: HTMLElement) {
+  if (!window._qRouterSPA) {
+    // only add event listener once
+    window._qRouterSPA = true;
+    history.scrollRestoration = 'manual';
+
+    window.addEventListener('popstate', () => {
+      // Disable scroll handler eagerly to prevent overwriting history.state.
+      window._qRouterScrollEnabled = false;
+      clearTimeout(window._qRouterScrollDebounce);
+
+      goto(location.href, {
+        type: 'popstate',
+      });
+    });
+
+    window.removeEventListener('popstate', window._qRouterInitPopstate!);
+    window._qRouterInitPopstate = undefined;
+
+    // Browsers natively will remember scroll on ALL history entries, incl. custom pushState.
+    // Devs could push their own states that we can't control.
+    // If a user doesn't initiate scroll after, it will not have any scrollState.
+    // We patch these to always include scrollState.
+    // TODO Block this after Navigation API PR, browsers that support it have a Navigation API solution.
+    if (!window._qRouterHistoryPatch) {
+      window._qRouterHistoryPatch = true;
+      const pushState = history.pushState;
+      const replaceState = history.replaceState;
+
+      const prepareState = (state: any) => {
+        if (state === null || typeof state === 'undefined') {
+          state = {};
+        } else if (state?.constructor !== Object) {
+          state = { _data: state };
+
+          if (isDev) {
+            console.warn(
+              'In a Qwik SPA context, `history.state` is used to store scroll state. ' +
+                'Direct calls to `pushState()` and `replaceState()` must supply an actual Object type. ' +
+                'We need to be able to automatically attach the scroll state to your state object. ' +
+                'A new state object has been created, your data has been moved to: `history.state._data`'
+            );
+          }
+        }
+
+        state._qRouterScroll = state._qRouterScroll || currentScrollState(scroller);
+        return state;
+      };
+
+      history.pushState = (state, title, url) => {
+        state = prepareState(state);
+        return pushState.call(history, state, title, url);
+      };
+
+      history.replaceState = (state, title, url) => {
+        state = prepareState(state);
+        return replaceState.call(history, state, title, url);
+      };
+    }
+
+    // Chromium and WebKit fire popstate+hashchange for all #anchor clicks,
+    // ... even if the URL is already on the #hash.
+    // Firefox only does it once and no more, but will still scroll. It also sets state to null.
+    // Any <a> tags w/ #hash href will break SPA state in Firefox.
+    // We patch these events and direct them to Link pipeline during SPA.
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+
+      const target = (event.target as HTMLElement).closest('a[href]');
+
+      if (target && !target.hasAttribute('preventdefault:click')) {
+        const href = target.getAttribute('href')!;
+        const prev = new URL(location.href);
+        const dest = new URL(href, prev);
+        // Patch only same-page anchors.
+        if (isSameOrigin(dest, prev) && isSamePath(dest, prev)) {
+          event.preventDefault();
+
+          // Simulate same-page (no hash) anchor reload.
+          // history.scrollRestoration = 'manual' makes these not scroll.
+          if (!dest.hash && !dest.href.endsWith('#')) {
+            if (dest.href !== prev.href) {
+              history.pushState(null, '', dest);
+            }
+
+            window._qRouterScrollEnabled = false;
+            clearTimeout(window._qRouterScrollDebounce);
+            saveScrollHistory({
+              ...currentScrollState(scroller),
+              x: 0,
+              y: 0,
+            });
+            location.reload();
+            return;
+          }
+
+          goto(target.getAttribute('href')!);
+        }
+      }
+    });
+
+    document.removeEventListener('click', window._qRouterInitAnchors!);
+    window._qRouterInitAnchors = undefined;
+
+    // TODO Remove block after Navigation API PR.
+    // Calling `history.replaceState` during `visibilitychange` in Chromium will nuke BFCache.
+    // Only Chromium 96 - 101 have BFCache without Navigation API. (<1% of users)
+    if (!(window as any).navigation) {
+      // Commit scrollState on refresh, cross-origin navigation, mobile view changes, etc.
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (
+            (window._qRouterScrollEnabled || window._qCityScrollEnabled) &&
+            document.visibilityState === 'hidden'
+          ) {
+            if (window._qCityScrollEnabled) {
+              console.warn(
+                '"_qCityScrollEnabled" is deprecated. Use "_qRouterScrollEnabled" instead.'
+              );
+            }
+            // Last & most reliable point to commit state.
+            // Do not clear timeout here in case debounce gets to run later.
+            const scrollState = currentScrollState(scroller);
+            saveScrollHistory(scrollState);
+          }
+        },
+        { passive: true }
+      );
+
+      document.removeEventListener('visibilitychange', window._qRouterInitVisibility!);
+      window._qRouterInitVisibility = undefined;
+    }
+
+    window.addEventListener(
+      'scroll',
+      () => {
+        // TODO: remove "_qCityScrollEnabled" condition in v3
+        if (!window._qRouterScrollEnabled && !window._qCityScrollEnabled) {
+          return;
+        }
+
+        clearTimeout(window._qRouterScrollDebounce);
+        window._qRouterScrollDebounce = setTimeout(() => {
+          const scrollState = currentScrollState(scroller);
+          saveScrollHistory(scrollState);
+          // Needed for e2e debounceDetector.
+          window._qRouterScrollDebounce = undefined;
+        }, 200);
+      },
+      { passive: true }
+    );
+
+    removeEventListener('scroll', window._qRouterInitScroll!);
+    window._qRouterInitScroll = undefined;
+
+    // Cache SPA recovery script.
+    spaInit.resolve();
+  }
 }

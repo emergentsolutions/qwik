@@ -16,7 +16,7 @@ import type {
 } from '@qwik.dev/router/middleware/request-handler';
 // Import directly from leaf modules to avoid circular dependency:
 // route-loaders.ts → middleware barrel → runtime/src/ (same module group)
-import { _asyncRequestStore } from '../../middleware/request-handler/async-request-store';
+import { _getAsyncRequestStore } from '../../middleware/request-handler/async-request-store';
 import { RedirectMessage } from '../../middleware/request-handler/redirect-handler';
 import { ServerError } from '../../middleware/request-handler/server-error';
 import { DEFAULT_LOADERS_SERIALIZATION_STRATEGY } from './constants';
@@ -247,7 +247,8 @@ const createRouteLoaderSignal = (loader: LoaderInternal, routeLoaderCtx: RouteLo
 
     {
       serializationStrategy: loader.__serializationStrategy,
-      interval: getLoaderInterval(loader.__expires, loader.__poll),
+      expires: loader.__expires,
+      poll: loader.__poll,
       allowStale: loader.__allowStale,
     }
   );
@@ -256,9 +257,11 @@ const createRouteLoaderSignal = (loader: LoaderInternal, routeLoaderCtx: RouteLo
 /** Build a sorted, stable search string from only the allowed param names. */
 const filterSearchParams = (params: URLSearchParams, allowed: string[]): string => {
   const filtered = new URLSearchParams();
-  for (const name of allowed) {
-    for (const value of params.getAll(name)) {
-      filtered.append(name, value);
+  for (let i = 0; i < allowed.length; i++) {
+    const name = allowed[i];
+    const values = params.getAll(name);
+    for (let j = 0; j < values.length; j++) {
+      filtered.append(name, values[j]);
     }
   }
   filtered.sort();
@@ -325,7 +328,7 @@ export const getRequestEvent = (thisArg?: unknown): RequestEvent => {
     throw new Error('getRequestEvent() can only be used on the server.');
   }
   const requestEvent =
-    (_asyncRequestStore?.getStore() as RequestEvent | undefined) ||
+    (_getAsyncRequestStore()?.getStore() as RequestEvent | undefined) ||
     [thisArg, _getContextEvent()].find(isRequestEvent);
   if (!requestEvent) {
     throw new Error('Unable to determine the current RequestEvent.');
@@ -393,15 +396,15 @@ export function getRouteLoaderCtx(requestEv: RequestEventBase): RouteLoaderCtx {
  * path updates and the signal re-fetches. This is the "stale is fine by default" contract: readers
  * see old data until new data arrives.
  */
-export const updateRouteLoaderCtx = (
+export const updateRouteLoaderPaths = (
   ctx: RouteLoaderCtx,
   loaderPaths: Record<string, string> | undefined,
   pageUrl: URL
 ) => {
   ctx.pageUrl = pageUrl;
   if (loaderPaths) {
-    for (const [key, value] of Object.entries(loaderPaths)) {
-      ctx.loaderPaths[key] = value;
+    for (const key in loaderPaths) {
+      ctx.loaderPaths[key] = loaderPaths[key];
     }
   }
 };
@@ -409,11 +412,13 @@ export const updateRouteLoaderCtx = (
 export const getModuleRouteLoaders = (mods: readonly (RouteModule | undefined)[]) => {
   const routeLoaders: LoaderInternal[] = [];
   const seen = new Set<string>();
-  for (const mod of mods) {
+  for (let i = 0; i < mods.length; i++) {
+    const mod = mods[i];
     if (!mod) {
       continue;
     }
-    for (const value of Object.values(mod)) {
+    for (const key in mod) {
+      const value = mod[key as keyof typeof mod];
       if (isLoaderInternal(value) && !seen.has(value.__id)) {
         seen.add(value.__id);
         routeLoaders.push(value);
@@ -437,7 +442,8 @@ export const ensureRouteLoaderSignals = (
   routeLoaderCtx: RouteLoaderCtx
 ) => {
   const loaders = getModuleRouteLoaders(mods);
-  for (const loader of loaders) {
+  for (let i = 0; i < loaders.length; i++) {
+    const loader = loaders[i];
     ensureRouteLoaderSignal(loader, state, routeLoaderCtx);
   }
   return loaders;
@@ -578,7 +584,8 @@ async function runValidators(
     data,
   };
   if (validators) {
-    for (const validator of validators) {
+    for (let i = 0; i < validators.length; i++) {
+      const validator = validators[i];
       lastResult = await validator.validate(requestEv, data);
       if (!lastResult.success) {
         return lastResult;

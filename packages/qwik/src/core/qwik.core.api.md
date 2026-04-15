@@ -46,7 +46,7 @@ export class _AsyncSignalImpl<T> extends ComputedSignalImpl<T, AsyncQRL<T>> impl
     $computationTimeoutId$: ReturnType<typeof setTimeout> | undefined;
     $computeIfNeeded$(): void;
     // (undocumented)
-    $concurrency$: number;
+    $concurrency$: number | undefined;
     // Warning: (ae-forgotten-export) The symbol "AsyncJob" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -55,13 +55,13 @@ export class _AsyncSignalImpl<T> extends ComputedSignalImpl<T, AsyncQRL<T>> impl
     // (undocumented)
     $errorEffects$: undefined | Set<EffectSubscription>;
     // (undocumented)
-    $info$: unknown;
+    $expires$: number | undefined;
     // (undocumented)
-    $infoVersion$: number;
+    $info$: unknown | undefined;
     // (undocumented)
-    $interval$: number;
+    $infoVersion$: number | undefined;
     // (undocumented)
-    $jobs$: AsyncJob<T>[];
+    $jobs$: AsyncJob<T>[] | undefined;
     // Warning: (ae-forgotten-export) The symbol "EffectSubscription" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -69,11 +69,14 @@ export class _AsyncSignalImpl<T> extends ComputedSignalImpl<T, AsyncQRL<T>> impl
     // (undocumented)
     $pollTimeoutId$: ReturnType<typeof setTimeout> | undefined;
     // (undocumented)
-    $requestCleanups$(job: AsyncJob<T>, reason?: any): Promise<void | null>;
-    $runCleanups$(job: AsyncJob<T>): Promise<void>;
+    $requestCleanups$(job: AsyncJob<T>, reason?: any): void;
+    $runCleanups$(job: AsyncJob<T>): Promise<void> | undefined;
     // (undocumented)
     $runComputation$(running: AsyncJob<T>): Promise<void>;
     $scheduleEagerCleanup$(): void;
+    $setError$(job: AsyncJob<T>, error: Error): void;
+    // (undocumented)
+    $setInvalid$(allowRecalc: boolean, mustClear: boolean | number): void;
     // (undocumented)
     $timeoutMs$: number | undefined;
     // (undocumented)
@@ -88,10 +91,16 @@ export class _AsyncSignalImpl<T> extends ComputedSignalImpl<T, AsyncQRL<T>> impl
     abort(reason?: any): void;
     get error(): Error | undefined;
     // (undocumented)
+    get expires(): number;
+    set expires(value: number);
+    // @deprecated (undocumented)
     get interval(): number;
     set interval(value: number);
     invalidate(info?: unknown): Promise<void>;
     get loading(): boolean;
+    // (undocumented)
+    get poll(): boolean;
+    set poll(value: boolean);
     promise(): Promise<void>;
     set untrackedError(value: Error | undefined);
     // (undocumented)

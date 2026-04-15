@@ -25,10 +25,7 @@ interface ViewTransition {
   types?: Set<string>;
 }
 
-export const startViewTransition = (params: StartViewTransitionOptions) => {
-  if (!params.update) {
-    return;
-  }
+export const startViewTransition = (params: { types: string[]; update: () => Promise<void> }) => {
   if ('startViewTransition' in document) {
     let transition: ViewTransition;
     try {
@@ -40,8 +37,8 @@ export const startViewTransition = (params: StartViewTransitionOptions) => {
     }
     const event = new CustomEvent('qviewtransition', { detail: transition });
     document.dispatchEvent(event);
-    return transition;
+    return transition.ready;
   } else {
-    params.update?.();
+    return params.update();
   }
 };

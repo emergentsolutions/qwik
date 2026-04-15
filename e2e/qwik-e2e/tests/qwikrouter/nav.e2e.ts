@@ -61,7 +61,7 @@ test.describe('nav', () => {
       await expect(increment).toHaveText('Click me 1');
     });
 
-    test('should update history before async SPA route load completes', async ({ page }) => {
+    test('should update history and render immediately during SPA nav', async ({ page }) => {
       await page.route('**/products/jacket/q-loader-*.json', async (route) => {
         await new Promise((resolve) => setTimeout(resolve, 600));
         await route.continue();
@@ -74,10 +74,11 @@ test.describe('nav', () => {
       await expect(heading).toHaveText('Product: hat');
       await link.click();
 
+      // URL and params update immediately — the nav task does not wait for loaders.
+      // The heading uses params.id directly so it switches right away.
       await expect
         .poll(() => new URL(page.url()).pathname)
         .toBe('/qwikrouter-test/products/jacket/');
-      await expect(heading).toHaveText('Product: hat');
       await expect(heading).toHaveText('Product: jacket');
     });
 

@@ -1,4 +1,4 @@
-import { isServer, withLocale } from '@qwik.dev/core';
+import { withLocale } from '@qwik.dev/core';
 import type { AsyncSignal } from '@qwik.dev/core/internal';
 import type {
   CacheKeyFn,
@@ -147,14 +147,11 @@ export const resolveHead = (
 ): ResolvedDocumentHead => {
   const getData = ((loaderOrAction: LoaderInternal | ActionInternal) => {
     const id = loaderOrAction.__id;
-    // Check AsyncSignals (loaders) — .value may throw a promise on the client
+    // Reading `.value` throws a pending promise (suspense-style) when the loader
+    // is still loading, on both server and client. Callers wrap resolveHead in
+    // retryOnPromise so head resolution re-runs once the loader settles.
     const signal = loaderState?.[id];
     if (signal) {
-      if (isServer && signal.loading) {
-        throw new Error(
-          `Loaders returning a promise can not be used for the head function. (${(signal as any).$computeQrl$?.dev?.file || (signal as any).$computeQrl$?.getHash()} || 'unknown')`
-        );
-      }
       return signal.value;
     }
     // Check action result
