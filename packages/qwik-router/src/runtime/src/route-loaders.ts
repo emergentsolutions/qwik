@@ -110,11 +110,6 @@ const isRequestEvent = (value: unknown): value is RequestEvent =>
 const isLoaderInternal = (value: unknown): value is LoaderInternal =>
   typeof value === 'function' && (value as LoaderInternal).__brand === 'server_loader';
 
-const getLoaderInterval = (expires: number | undefined, poll: boolean | undefined) => {
-  const magnitude = expires ? Math.abs(expires) * 1000 : 0;
-  return poll === true ? magnitude : -magnitude;
-};
-
 /**
  * Fetch a single loader's data from the server.
  *
@@ -228,15 +223,23 @@ const createRouteLoaderSignal = (loader: LoaderInternal, routeLoaderCtx: RouteLo
         throw new Error(`Loader ${id} returned empty response`);
       }
       if (response.r) {
-        // Redirect — use SPA goto if available, else full page nav
+        // Redirect — fire SPA goto if available, else full page nav. We don't
+        // await or coordinate with the current nav: the new nav starts while
+        // this one finishes committing, producing a brief flash of stale data
+        // before the new route's loaders resolve. That trade-off is intentional
+        // — awaiting all loader promises just to catch redirects is too costly
+        // for the common case.
+        //
+        // Return `previous` (stale data) rather than throwing: an AsyncSignal
+        // in error state can drop Resource subscriptions, which would prevent
+        // the redirect-target fetch from updating the UI once it arrives.
         const goto = routeLoaderCtx.goto;
         if (goto) {
           goto(response.r);
         } else {
           location.href = response.r;
         }
-        // Throw so the signal enters NEEDS_COMPUTATION (don't set value to undefined)
-        throw new Error(`Loader ${id} redirected to ${response.r}`);
+        return previous;
       }
       if (response.e) {
         // Error — throw so AsyncSignal enters error state

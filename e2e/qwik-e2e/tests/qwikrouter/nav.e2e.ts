@@ -326,11 +326,12 @@ test.describe('nav', () => {
       await btn.click();
 
       // Should end up at the redirect target, not the source route.
-      // Wait for URL first — the redirect involves a loader fetch + SPA navigation.
-      await page.waitForURL('**/loader-redirect/target/**', { timeout: 10000 });
-      await expect(page.locator('#loader-redirect-target')).toBeVisible();
-      expect(new URL(page.url()).searchParams.get('done')).toBe('true');
+      // The redirect involves a network roundtrip (loader fetch sees a 302) plus
+      // two sequential SPA navigations (source → target). The DOM update may lag
+      // the history pushState, so wait directly for the target element.
+      await expect(page.locator('#loader-redirect-target')).toBeVisible({ timeout: 15000 });
       await expect(page.locator('#loader-redirect-target-data')).toHaveText('target-data');
+      expect(new URL(page.url()).searchParams.get('done')).toBe('true');
     });
   }
 

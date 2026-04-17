@@ -116,7 +116,7 @@ import type {
 import { submitAction } from './use-endpoint';
 import { useQwikRouterEnv } from './use-functions';
 import { isSameOrigin, isSamePath, toPath, toUrl } from './utils';
-import { startViewTransition } from './view-transition';
+import { startViewTransition, type ViewTransition } from './view-transition';
 
 declare const window: ClientSPAWindow;
 
@@ -157,7 +157,10 @@ const preventNav: {
 
 // Track navigations during prevent so we don't overwrite.
 // We need to use an object so we can write into it from qrls.
-const internalState = { navCount: 0 };
+const internalState: {
+  navCount: number;
+  currentTransition?: ViewTransition;
+} = { navCount: 0 };
 
 const getScroller = () => {
   let scroller = document.getElementById(QWIK_ROUTER_SCROLLER);
@@ -357,6 +360,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       scroll = true,
     } = typeof opt === 'object' ? opt : { forceReload: opt };
     internalState.navCount++;
+    internalState.currentTransition?.skipTransition();
 
     // If this is the first SPA navigation, we rewrite routeInternal's URL
     // as the browser location URL to prevent an erroneous origin mismatch.
@@ -489,6 +493,10 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
   useContextProvider(RouteActionContext, actionState);
   useContextProvider<any>(RoutePreventNavigateContext, registerPreventNav);
 
+  /**
+   * This is split in 3 tasks because we need to update the head once we figured out the route, and
+   * before we trigger the render, and we need to subscribe only head to loader signal updates
+   */
   useTask$(
     async ({ track }) => {
       const navigation = track(routeInternal);
@@ -586,8 +594,11 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       updateRouteLoaderPaths(routeLoaderCtx, loadedRoute.$loaderPaths$, trackUrl);
       const routeLoaders = ensureRouteLoaderSignals(contentModules, loaderState, routeLoaderCtx);
       if (routeLoaders.length > 0) {
-        // Trigger loader signals to fetch data for the new route
-        // No await because we want to render ASAP; loaders will update the page when they resolve
+        // Trigger loader signals to fetch data for the new route. No await —
+        // we want to render ASAP. Loaders update the page when they resolve,
+        // and SSR awaits them on the server side. A loader that redirects
+        // fires goto() directly; the new nav starts while this one finishes
+        // committing, producing a brief flash of the current page.
         for (let i = 0; i < routeLoaders.length; i++) {
           const loader = routeLoaders[i];
           // trigger load
@@ -642,7 +653,14 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         routeLocationTarget.params = $params$;
       }
 
-      routeInternal.untrackedValue = { type: navType, dest: trackUrl };
+      routeInternal.untrackedValue = {
+        type: navType,
+        dest: trackUrl,
+        forceReload: navigation.forceReload,
+        replaceState: navigation.replaceState,
+        scroll: navigation.scroll,
+        historyUpdated: navigation.historyUpdated,
+      };
 
       // Update content.
       // IMPORTANT: contentInternal must use .untrackedValue, NOT .value. Subscribers
@@ -655,6 +673,10 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       contentInternal.untrackedValue = noSerialize(contentModules);
       actionDataSignal.value = actionData;
 
+      // Preserve historyUpdated/scroll/etc. for the commit task. Without this, the
+      // commit task reads `navigation.historyUpdated` as undefined and calls
+      // clientNavigate a second time, pushing an extra history entry.
+
       // hand off to next tasks
       navContext.value = noSerialize({
         routeName: $routeName$,
@@ -663,6 +685,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         shouldForcePrevUrl,
         shouldForceUrl,
         shouldForceParams,
+        navCount: navCountBefore,
       });
     },
     // We should only wait for head calculation to complete on the server
@@ -712,8 +735,13 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
         return;
       }
 
+      if (nav.navCount !== internalState.navCount) {
+        navResolver.r?.();
+        return;
+      }
+
       const container = _getContextContainer();
-      const navigation = track(routeInternal);
+      const navigation = routeInternal.untrackedValue;
 
       const { navType, replaceState, routeName } = nav;
       const trackUrl = routeLocation.url;
@@ -755,6 +783,9 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       }
 
       const navigate = () => {
+        if (nav.navCount !== internalState.navCount) {
+          return Promise.resolve();
+        }
         if (navigation.historyUpdated) {
           const currentPath = location.pathname + location.search + location.hash;
           const nextPath = toPath(trackUrl);
@@ -772,14 +803,17 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
 
       const _waitNextPage = () => {
         if (props?.viewTransition === false || !('viewTransition' in document)) {
-          return navigate();
+          return navigate().then(() => undefined as ViewTransition | undefined);
         }
-        return startViewTransition({
+        const { ready, transition } = startViewTransition({
           update: navigate,
           types: ['qwik-navigation'],
         });
+        internalState.currentTransition = transition;
+        return ready.then(() => transition);
       };
       _waitNextPage().finally(() => {
+        internalState.currentTransition = undefined;
         (container as ClientContainer).element.setAttribute?.(Q_ROUTE, routeName);
         const scrollState = currentScrollState(scroller);
         saveScrollHistory(scrollState);
