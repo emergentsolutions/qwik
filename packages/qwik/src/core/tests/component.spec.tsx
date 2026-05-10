@@ -3835,6 +3835,7 @@ describe.each([
           '北京, China',
           '|, Separator',
           '||, Double Separator',
+          'reserved?query=value@example',
         ];
         return (
           <div>

@@ -864,6 +864,7 @@ class SSRContainer extends _SharedContainer implements ISSRContainer {
     for (const key in fragmentAttrs) {
       let value = fragmentAttrs[key] as string;
       let encodeValue = false;
+      let valueIsUriEncoded = false;
       if (typeof value !== 'string') {
         const rootId = this.addRoot(value);
         // We didn't add the vnode data, so we are only interested in the vnode position
@@ -872,6 +873,7 @@ class SSRContainer extends _SharedContainer implements ISSRContainer {
         }
         value = String(rootId);
       }
+      const rawValue = value;
       switch (key) {
         case QScopedStyle:
           this.write(VNodeDataChar.SCOPED_STYLE_CHAR);
@@ -887,6 +889,8 @@ class SSRContainer extends _SharedContainer implements ISSRContainer {
           break;
         case ELEMENT_KEY:
           encodeValue = true;
+          value = encodeURIComponent(value);
+          valueIsUriEncoded = true;
           this.write(VNodeDataChar.KEY_CHAR);
           break;
         case ELEMENT_SEQ:
@@ -915,8 +919,10 @@ class SSRContainer extends _SharedContainer implements ISSRContainer {
           this.write(VNodeDataChar.SEPARATOR_CHAR);
         }
       }
-      const encodedValue = encodeVNodeDataString(encodeValue ? encodeURI(value) : value);
-      const isEncoded = encodeValue ? encodedValue !== value : false;
+      const encodedValue = encodeVNodeDataString(
+        encodeValue && !valueIsUriEncoded ? encodeURI(value) : value
+      );
+      const isEncoded = encodeValue ? encodedValue !== rawValue : false;
       if (isEncoded) {
         // add separator only before and after the encoded value
         this.write(VNodeDataChar.SEPARATOR_CHAR);
