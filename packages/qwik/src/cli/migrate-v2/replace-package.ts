@@ -9,20 +9,20 @@ function updateFileContent(path: string, content: string) {
   log.info(`"${path}" has been updated`);
 }
 
-export function replacePackage(
+export async function replacePackage(
   oldPackageName: string,
   newPackageName: string,
   skipDependencies = false
-): void {
+): Promise<void> {
   if (!skipDependencies) {
-    replacePackageInDependencies(oldPackageName, newPackageName);
+    await replacePackageInDependencies(oldPackageName, newPackageName);
   }
 
-  replaceMentions(oldPackageName, newPackageName);
+  await replaceMentions(oldPackageName, newPackageName);
 }
 
-function replacePackageInDependencies(oldPackageName: string, newPackageName: string) {
-  visitNotIgnoredFiles('.', (path) => {
+async function replacePackageInDependencies(oldPackageName: string, newPackageName: string) {
+  await visitNotIgnoredFiles('.', (path) => {
     if (basename(path) !== 'package.json') {
       return;
     }
@@ -50,8 +50,8 @@ function replacePackageInDependencies(oldPackageName: string, newPackageName: st
   });
 }
 
-function replaceMentions(oldPackageName: string, newPackageName: string) {
-  visitNotIgnoredFiles('.', (path) => {
+async function replaceMentions(oldPackageName: string, newPackageName: string) {
+  await visitNotIgnoredFiles('.', (path) => {
     if (isBinaryPath(path)) {
       return;
     }

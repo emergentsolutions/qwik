@@ -28,10 +28,12 @@ export async function runV2Migration(app: AppCommand) {
 
   try {
     const installedTsMorph = await installTsMorph();
-    const { replaceImportInFiles } = await import('./rename-import');
+    const { replaceIdentifierInFiles, replaceImportInFiles } = await import('./rename-import');
     await replaceImportInFiles(
       [
         ['QwikCityProvider', 'QwikRouterProvider'],
+        ['QwikCityMockProvider', 'QwikRouterMockProvider'],
+        ['QwikCityMockProps', 'QwikRouterMockProps'],
         ['qwikCity', 'qwikRouter'],
         ['QwikCityVitePluginOptions', 'QwikRouterVitePluginOptions'],
         ['QwikCityPlugin', 'QwikRouterPlugin'],
@@ -45,14 +47,16 @@ export async function runV2Migration(app: AppCommand) {
       '@qwik-city-plan' // using old name, package name will be updated in the next step
     );
     await replaceImportInFiles([['jsxs', 'jsx']], '@builder.io/qwik/jsx-runtime');
+    await replaceIdentifierInFiles([['qwikcity', 'qwikrouter']]);
 
-    replacePackage('@qwik-city-plan', '@qwik-router-config', true);
-    replacePackage('@builder.io/qwik-city', '@qwik.dev/router');
-    replacePackage('@builder.io/qwik-react', '@qwik.dev/react');
+    await replacePackage('@qwik-city-plan', '@qwik-router-config', true);
+    await replacePackage('@builder.io/qwik-city', '@qwik.dev/router');
+    await replacePackage('@builder.io/qwik-react', '@qwik.dev/react');
+    await replacePackage('@qwikdev/astro', '@qwik.dev/astro');
     // jsx-runtime contains re-exports from "core"
-    replacePackage('@builder.io/qwik/jsx-runtime', '@qwik.dev/core');
+    await replacePackage('@builder.io/qwik/jsx-runtime', '@qwik.dev/core');
     // "@builder.io/qwik" should be the last one because it's name is a substring of the package names above
-    replacePackage('@builder.io/qwik', '@qwik.dev/core');
+    await replacePackage('@builder.io/qwik', '@qwik.dev/core');
 
     if (installedTsMorph) {
       await removeTsMorphFromPackageJson();

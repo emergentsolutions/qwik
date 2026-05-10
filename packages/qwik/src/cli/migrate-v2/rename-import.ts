@@ -41,20 +41,51 @@ export async function replaceImportInFiles(
     }
 
     const descendants = sourceFile.getDescendantsOfKind(ts.SyntaxKind.Identifier);
-    for (let m = 0; m < descendants.length; m++) {
-      const identifier = descendants[m];
-      for (let n = 0; n < changes.length; n++) {
-        const [oldImport, newImport] = changes[n];
-        if (identifier.getText() === oldImport) {
-          identifier.replaceWithText(newImport);
-          hasChanges = true;
-        }
-      }
-    }
+    hasChanges = replaceIdentifiers(descendants, changes) || hasChanges;
 
     if (hasChanges) {
       sourceFile.saveSync();
       log.info(`Updated imports in ${sourceFile.getFilePath()}`);
     }
   }
+}
+
+export async function replaceIdentifierInFiles(changes: [oldName: string, newName: string][]) {
+  const { Project, ts } = await import('ts-morph');
+  const project = new Project();
+
+  await visitNotIgnoredFiles('.', (path) => {
+    if (!path.endsWith('.ts') && !path.endsWith('.tsx')) {
+      return;
+    }
+    project.addSourceFileAtPath(path);
+  });
+
+  const sourceFiles = project.getSourceFiles();
+  for (let i = 0; i < sourceFiles.length; i++) {
+    const sourceFile = sourceFiles[i];
+    const descendants = sourceFile.getDescendantsOfKind(ts.SyntaxKind.Identifier);
+    if (replaceIdentifiers(descendants, changes)) {
+      sourceFile.saveSync();
+      log.info(`Updated identifiers in ${sourceFile.getFilePath()}`);
+    }
+  }
+}
+
+function replaceIdentifiers(
+  identifiers: { getText(): string; replaceWithText(text: string): unknown }[],
+  changes: [oldName: string, newName: string][]
+): boolean {
+  let hasChanges = false;
+  for (let m = 0; m < identifiers.length; m++) {
+    const identifier = identifiers[m];
+    for (let n = 0; n < changes.length; n++) {
+      const [oldImport, newImport] = changes[n];
+      if (identifier.getText() === oldImport) {
+        identifier.replaceWithText(newImport);
+        hasChanges = true;
+      }
+    }
+  }
+  return hasChanges;
 }
