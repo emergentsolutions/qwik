@@ -239,6 +239,37 @@ describe.each([
     );
   });
 
+  it('should render var prop inside style object', async () => {
+    const Counter = component$(() => {
+      const count = useSignal(1);
+      const width = useAsync$(async ({ track }) => {
+        const current = track(count);
+        if (current > 1) {
+          await delay(1);
+        }
+        return `${current * 2}px`;
+      });
+      return _jsxSorted(
+        'button',
+        {
+          style: { width: _wrapProp(width, 'value') },
+          'q-e:click': $(() => count.value++),
+        },
+        null,
+        null,
+        0,
+        null,
+        undefined
+      );
+    });
+    const { container } = await render(<Counter />, { debug });
+    expect(container.element.querySelector('button')!.getAttribute('style')).toBe('width:2px');
+    await trigger(container.element, 'button', 'click');
+    await delay(5);
+    await waitForDrain(container);
+    expect(container.element.querySelector('button')!.getAttribute('style')).toBe('width:4px');
+  });
+
   describe('loading', () => {
     it('should show loading state', async () => {
       (globalThis as any).delay = () =>

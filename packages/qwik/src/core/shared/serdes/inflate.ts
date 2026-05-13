@@ -325,6 +325,7 @@ export const inflate = (
       const effectData = target as SubscriptionData;
       effectData.data.$scopedStyleIdPrefix$ = (data as any[])[0];
       effectData.data.$isConst$ = (data as any[])[1];
+      effectData.data.$styleObject$ = (data as any[])[2];
       break;
     }
     case TypeIds.EffectSubscription: {

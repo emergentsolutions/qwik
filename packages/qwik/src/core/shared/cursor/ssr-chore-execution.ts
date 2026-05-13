@@ -6,11 +6,12 @@ import type { ValueOrPromise } from '../utils/types';
 import { ChoreBits } from '../vnode/enums/chore-bits.enum';
 import { logWarn } from '../utils/log';
 import { serializeAttribute } from '../utils/styles';
+import { resolveStyleSignals } from '../utils/style-signals';
 import { NODE_PROPS_DATA_KEY } from './cursor-props';
 import type { NodeProp } from '../../reactive-primitives/subscription-data';
 import { isSignal, type Signal } from '../../reactive-primitives/signal.public';
 import { executeCompute } from './chore-execution';
-import { isPromise } from '../utils/promises';
+import { isPromise, maybeThen, retryOnPromise } from '../utils/promises';
 import { type Props } from '../jsx/jsx-runtime';
 import type { EachProps } from '../../control-flow/each';
 import { _getProps } from '../jsx/props-proxy';
@@ -25,11 +26,16 @@ export function _executeSsrChores(
   ssrNode: ISsrNode
 ): ValueOrPromise<void> {
   if (!(ssrNode.flags & SsrNodeFlags.Updatable)) {
+    let promise: ValueOrPromise<void> | null = null;
     if (ssrNode.dirty & ChoreBits.NODE_PROPS) {
-      executeNodePropChore(container, ssrNode);
+      const result = executeNodePropChore(container, ssrNode);
+      if (isPromise(result)) {
+        promise = result;
+      }
     }
     if (ssrNode.dirty & ChoreBits.COMPUTE) {
-      executeCompute(ssrNode, container);
+      const result = executeCompute(ssrNode, container);
+      promise = promise ? promise.then(() => result) : result;
     }
     if (ssrNode.dirty & ChoreBits.DIRTY_MASK) {
       // We are running on the server.
@@ -47,6 +53,9 @@ export function _executeSsrChores(
       logWarn(warningMessage);
     }
     ssrNode.dirty &= ~ChoreBits.DIRTY_MASK;
+    if (promise) {
+      return promise;
+    }
     return;
   }
 
@@ -102,7 +111,21 @@ function executeTasksChore(container: Container, ssrNode: ISsrNode): ValueOrProm
   return promise;
 }
 
-export function executeNodePropChore(container: SSRContainer, ssrNode: ISsrNode): void {
+function resolveNodePropValue(property: string, nodeProp: NodeProp): ValueOrPromise<unknown> {
+  const value = nodeProp.value;
+  if (isSignal(value)) {
+    return (value as Signal<unknown>).value;
+  }
+  if (property === 'style') {
+    return resolveStyleSignals(value, isSignal, (signal: Signal<unknown>) => signal.value);
+  }
+  return value;
+}
+
+export function executeNodePropChore(
+  container: SSRContainer,
+  ssrNode: ISsrNode
+): ValueOrPromise<void> {
   ssrNode.dirty &= ~ChoreBits.NODE_PROPS;
 
   const allPropData = ssrNode.getProp(NODE_PROPS_DATA_KEY) as Map<string, NodeProp> | null;
@@ -110,15 +133,19 @@ export function executeNodePropChore(container: SSRContainer, ssrNode: ISsrNode)
     return;
   }
 
+  let result: ValueOrPromise<void> | undefined;
   for (const [property, nodeProp] of allPropData.entries()) {
-    let value: Signal<any> | string = nodeProp.value;
-    if (isSignal(value)) {
-      // TODO: Handle async signals (promises) - need to track pending async prop data
-      value = value.value as any;
-    }
-    const serializedValue = serializeAttribute(property, value, nodeProp.scopedStyleIdPrefix);
-    container.addBackpatchEntry(ssrNode.id, property, serializedValue);
+    const applyNodeProp = () =>
+      maybeThen(
+        retryOnPromise(() => resolveNodePropValue(property, nodeProp)),
+        (value) => {
+          const serializedValue = serializeAttribute(property, value, nodeProp.scopedStyleIdPrefix);
+          container.addBackpatchEntry(ssrNode.id, property, serializedValue);
+        }
+      );
+    result = result ? maybeThen(result, applyNodeProp) : applyNodeProp();
   }
+  return result;
 }
 
 export async function executeReconcileChore(

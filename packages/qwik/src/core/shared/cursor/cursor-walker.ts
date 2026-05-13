@@ -177,7 +177,7 @@ export function walkCursor(cursor: Cursor, until: number): boolean | void {
       } else if (currentVNode.dirty & ChoreBits.RECONCILE) {
         result = executeReconcile(currentVNode, container, journal, cursor);
       } else if (currentVNode.dirty & ChoreBits.NODE_PROPS) {
-        executeNodeProps(currentVNode, journal);
+        result = executeNodeProps(currentVNode, journal);
       } else if (currentVNode.dirty & ChoreBits.COMPUTE) {
         result = executeCompute(currentVNode, container);
       } else if (currentVNode.dirty & ChoreBits.CHILDREN) {

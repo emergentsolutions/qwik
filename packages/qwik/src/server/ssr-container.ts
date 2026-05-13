@@ -70,6 +70,7 @@ import {
   maybeThen,
   qError,
   retryOnPromise,
+  resolveStyleSignals,
   serializeAttribute,
 } from './qwik-copy';
 import {
@@ -1286,6 +1287,30 @@ class SSRContainer extends _SharedContainer implements ISSRContainer {
         innerHTML = escapeHTML((value as string) || '');
         key = QContainerAttr;
         value = QContainerValue.TEXT;
+      }
+
+      if (key === 'style') {
+        const lastNode = this.getOrCreateLastNode();
+        const signalData = new SubscriptionData({
+          $scopedStyleIdPrefix$: styleScopedId,
+          $isConst$: isConst,
+          $styleObject$: value,
+        });
+        value = resolveStyleSignals(value, isSignal, (signal: Signal<unknown>) =>
+          retryOnPromise(() => this.trackSignalValue(signal, lastNode, key, signalData))
+        );
+      }
+      if (isPromise(value)) {
+        const lastNode = this.getOrCreateLastNode();
+        this.addPromiseAttribute(value);
+        value.then((resolvedValue) => {
+          this.addBackpatchEntry(
+            lastNode.id,
+            key,
+            serializeAttribute(key, resolvedValue, styleScopedId)
+          );
+        });
+        continue;
       }
 
       const serializedValue = serializeAttribute(key, value, styleScopedId);

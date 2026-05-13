@@ -3,6 +3,7 @@ import type { Signal } from './signal.public';
 export interface NodePropData {
   $scopedStyleIdPrefix$: string | null;
   $isConst$: boolean;
+  $styleObject$?: unknown;
 }
 
 export interface NodePropPayload extends NodePropData {
@@ -21,5 +22,5 @@ export class SubscriptionData {
 export interface NodeProp {
   isConst: boolean;
   scopedStyleIdPrefix: string | null;
-  value: Signal<unknown> | string;
+  value: unknown;
 }

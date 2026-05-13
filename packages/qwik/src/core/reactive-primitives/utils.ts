@@ -110,10 +110,18 @@ export const scheduleEffects = (
         const effectData = effectSubscription.data;
         if (effectData instanceof SubscriptionData) {
           const data = effectData.data;
+          let value: unknown = signal as SignalImpl;
+          if (property === 'style') {
+            value =
+              data.$styleObject$ ??
+              (isBrowser
+                ? ((consumer as VNode).props?.[property] ?? value)
+                : ((consumer as ISsrNode).getProp(property) ?? value));
+          }
           const payload: NodeProp = {
             isConst: data.$isConst$,
             scopedStyleIdPrefix: data.$scopedStyleIdPrefix$,
-            value: signal as SignalImpl,
+            value,
           };
           if (isBrowser) {
             setNodePropData(consumer as VNode, property, payload);

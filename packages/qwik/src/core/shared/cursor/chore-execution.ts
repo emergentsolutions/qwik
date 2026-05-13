@@ -14,6 +14,7 @@ import { ChoreBits } from '../vnode/enums/chore-bits.enum';
 import { ELEMENT_SEQ, ELEMENT_PROPS, OnRenderProp, QScopedStyle } from '../utils/markers';
 import { addComponentStylePrefix } from '../utils/scoped-styles';
 import { isPromise, maybeThen, retryOnPromise, safeCall } from '../utils/promises';
+import { resolveStyleSignals } from '../utils/style-signals';
 import type { ValueOrPromise } from '../utils/types';
 import type { Container, HostElement } from '../types';
 import type { VNode } from '../vnode/vnode';
@@ -282,7 +283,8 @@ function setNodeProp(
   property: string,
   value: any,
   isConst: boolean,
-  scopedStyleIdPrefix: string | null = null
+  scopedStyleIdPrefix: string | null = null,
+  propValue: unknown = value
 ): void {
   journal.push(
     createSetAttributeOperation(
@@ -297,9 +299,20 @@ function setNodeProp(
     if (domVNode.props && value == null) {
       delete domVNode.props[property];
     } else {
-      (domVNode.props ||= {})[property] = value;
+      (domVNode.props ||= {})[property] = propValue;
     }
   }
+}
+
+function resolveNodePropValue(property: string, nodeProp: NodeProp): ValueOrPromise<unknown> {
+  const value = nodeProp.value;
+  if (isSignal(value)) {
+    return (value as Signal<unknown>).value;
+  }
+  if (property === 'style') {
+    return resolveStyleSignals(value, isSignal, (signal: Signal<unknown>) => signal.value);
+  }
+  return value;
 }
 
 /**
@@ -310,7 +323,7 @@ function setNodeProp(
  * @param container - The container
  * @returns Void
  */
-export function executeNodeProps(vNode: VNode, journal: VNodeJournal): void {
+export function executeNodeProps(vNode: VNode, journal: VNodeJournal): ValueOrPromise<void> {
   vNode.dirty &= ~ChoreBits.NODE_PROPS;
   if (!(vNode.flags & VNodeFlags.Element)) {
     return;
@@ -324,20 +337,32 @@ export function executeNodeProps(vNode: VNode, journal: VNodeJournal): void {
   const domVNode = vNode as ElementVNode;
 
   // Process all pending node prop updates
+  let result: ValueOrPromise<void> | undefined;
   for (const [property, nodeProp] of allPropData.entries()) {
-    let value: Signal<any> | string = nodeProp.value;
-    if (isSignal(value)) {
-      // TODO: Handle async signals (promises) - need to track pending async prop data
-      value = value.value as any;
-    }
-
-    // Pass raw value and scopedStyleIdPrefix - serialization happens in flush
     const isConst = nodeProp.isConst;
-    setNodeProp(domVNode, journal, property, value, isConst, nodeProp.scopedStyleIdPrefix);
+    const propValue =
+      property === 'style' && !isSignal(nodeProp.value) ? nodeProp.value : undefined;
+    const applyNodeProp = () =>
+      maybeThen(
+        retryOnPromise(() => resolveNodePropValue(property, nodeProp)),
+        (value) => {
+          // Pass raw value and scopedStyleIdPrefix - serialization happens in flush
+          setNodeProp(
+            domVNode,
+            journal,
+            property,
+            value,
+            isConst,
+            nodeProp.scopedStyleIdPrefix,
+            propValue
+          );
+        }
+      );
+    result = result ? maybeThen(result, applyNodeProp) : applyNodeProp();
   }
 
   // Clear pending prop data after processing
-  clearNodePropData(vNode);
+  return maybeThen(result, () => clearNodePropData(vNode));
 }
 
 /**

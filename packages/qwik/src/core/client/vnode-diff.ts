@@ -51,6 +51,7 @@ import {
 } from '../shared/utils/markers';
 import { isPromise, retryOnPromise } from '../shared/utils/promises';
 import { isSlotProp } from '../shared/utils/prop';
+import { resolveStyleSignals } from '../shared/utils/style-signals';
 import { serializeAttribute } from '../shared/utils/styles';
 import { isArray, isObject, type ValueOrPromise } from '../shared/utils/types';
 import type { ElementVNode } from '../shared/vnode/element-vnode';
@@ -1283,6 +1284,25 @@ const patchProperty = (
     if (currentEffect) {
       clearEffectSubscription(diffContext.$container$, currentEffect);
     }
+  }
+
+  if (key === 'style') {
+    const styleSubscriptionData = new SubscriptionData({
+      $scopedStyleIdPrefix$: diffContext.$scopedStyleIdPrefix$,
+      $isConst$: false,
+      $styleObject$: value,
+    });
+    value = resolveStyleSignals(value, isSignal, (signal: Signal<unknown>) => {
+      const unwrappedSignal =
+        signal instanceof WrappedSignalImpl ? signal.$unwrapIfSignal$() : signal;
+      return resolveSignalValue(
+        diffContext.$container$,
+        vnode as ElementVNode,
+        key,
+        unwrappedSignal,
+        styleSubscriptionData
+      );
+    });
   }
 
   if (isPromise(value)) {

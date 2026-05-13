@@ -356,10 +356,15 @@ export class Serializer {
       ]);
     } else if (value instanceof SubscriptionData) {
       // TODO make everything optional or use two types
-      this.output(TypeIds.SubscriptionData, [
+      const out = [
         value.data.$scopedStyleIdPrefix$,
         value.data.$isConst$,
-      ]);
+        value.data.$styleObject$,
+      ];
+      while (out[out.length - 1] === undefined) {
+        out.pop();
+      }
+      this.output(TypeIds.SubscriptionData, out);
     } else if (value instanceof EffectSubscription) {
       // TODO no data if [null, true]
       this.output(TypeIds.EffectSubscription, [value.consumer, value.property, value.data]);
