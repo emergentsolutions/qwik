@@ -1,5 +1,7 @@
 import path, { resolve } from 'node:path';
-import { assert, describe, expect, test } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { assert, describe, expect, test, vi } from 'vitest';
 import { normalizePath } from '../../../qwik/src/testing/util';
 import type { QwikManifest } from '../types';
 import { ExperimentalFeatures, createQwikPlugin } from './plugin';
@@ -144,6 +146,20 @@ test('rootDir, rel path', async () => {
   const customRoot = 'rel-path';
   const opts = await plugin.normalizeOptions({ rootDir: customRoot });
   assert.deepEqual(opts.rootDir, normalizePath(resolve(cwd, customRoot)));
+});
+
+test('rootDir without package.json leaves scope unset without warning', async () => {
+  const rootDir = await mkdtemp(path.join(tmpdir(), 'qwik-no-package-'));
+  const plugin = await mockPlugin();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const opts = await plugin.normalizeOptions({ rootDir });
+    expect(opts.scope).toBe(null);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('could not read'));
+  } finally {
+    warn.mockRestore();
+    await rm(rootDir, { recursive: true, force: true });
+  }
 });
 
 test('tsconfigFileNames', async () => {

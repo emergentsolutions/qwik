@@ -324,6 +324,7 @@ export function createQwikPlugin(optimizerOptions: OptimizerOptions = {}) {
           }
           const parent = path.resolve(pkgDir, '..');
           if (parent === pkgDir) {
+            pkgPath = '';
             break;
           }
           pkgDir = parent;

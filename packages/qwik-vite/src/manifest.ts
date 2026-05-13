@@ -412,6 +412,18 @@ export function computeTotals(graph: QwikManifest['bundles']): void {
 const preloaderRegex = /[/\\](core|qwik)[/\\]dist[/\\]preloader\.(|c|m)js$/;
 const coreRegex = /[/\\](core|qwik)[/\\]dist[/\\]core(\.min|\.prod)?\.(|c|m)js$/;
 const qwikLoaderRegex = /[/\\](core|qwik)[/\\](dist[/\\])?qwikloader(\.debug)?\.[^/]*js$/;
+const handlersRegex = /[/\\](core|qwik)[/\\]handlers\.(|c|m)js$/;
+
+const chunkContainsModule = (bundle: Rollup.OutputBundle[string], moduleRegex: RegExp): boolean => {
+  if (bundle.type !== 'chunk') {
+    return false;
+  }
+  if (bundle.facadeModuleId && moduleRegex.test(bundle.facadeModuleId)) {
+    return true;
+  }
+  const moduleIds = bundle.moduleIds || Object.keys(bundle.modules);
+  return moduleIds.some((moduleId) => moduleRegex.test(moduleId));
+};
 /**
  * Generates the Qwik build manifest from the Rollup output bundles. It also figures out the bundle
  * files for the preloader, core, qwikloader and handlers. This information is used during SSR.
@@ -469,6 +481,15 @@ export function generateManifestFromBundles(
       preloaderBundleName = bundleFileName;
     }
     if (outputBundle.name === 'handlers') {
+      qwikHandlersName = bundleFileName;
+    }
+    if (chunkContainsModule(outputBundle, coreRegex)) {
+      coreBundleName = bundleFileName;
+    }
+    if (chunkContainsModule(outputBundle, preloaderRegex)) {
+      preloaderBundleName = bundleFileName;
+    }
+    if (chunkContainsModule(outputBundle, handlersRegex)) {
       qwikHandlersName = bundleFileName;
     }
   }
