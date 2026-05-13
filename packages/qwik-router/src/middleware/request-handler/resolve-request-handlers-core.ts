@@ -704,10 +704,31 @@ The request origin "${inputOrigin}" does not match the server origin "${origin}"
         requestEv.getWritableStream().close();
         return;
       } else {
-        requestEv.status(200);
-        requestEv.headers.delete('Location');
+        await sendQDataRedirect(requestEv, location);
+        return;
       }
     }
+  }
+
+  async function sendQDataRedirect(requestEv: RequestEvent, redirectLocation: string) {
+    requestEv.status(200);
+    requestEv.headers.delete('Location');
+    requestEv.headers.set('Content-Type', 'application/json; charset=utf-8');
+
+    const qData: ClientPageData = {
+      loaders: deps.getRequestLoaders(requestEv),
+      action: requestEv.sharedMap.get(deps.RequestEvSharedActionId),
+      status: 200,
+      href: getPathname(requestEv.url),
+      redirect: redirectLocation,
+      isRewrite: requestEv.sharedMap.get(deps.RequestEvIsRewrite),
+    };
+    const writer = requestEv.getWritableStream().getWriter();
+    const data = await _serialize(qData);
+    await writer.write(deps.encoder.encode(data));
+    requestEv.sharedMap.set(deps.RequestEvShareQData, qData);
+
+    await writer.close();
   }
 
   async function renderQData(requestEv: RequestEvent) {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { getPathname, fixTrailingSlash, resolveRequestHandlers } from './resolve-request-handlers';
-import { RequestEvHttpStatusMessage } from './request-event-core';
+import { RequestEvHttpStatusMessage, RequestEvShareQData } from './request-event-core';
 import { createRequestEvent } from './request-event';
 import { RedirectMessage } from './redirect-handler';
 import { isContentType } from './request-utils';
@@ -9,8 +9,11 @@ import { checkCSRF } from './resolve-request-handlers';
 import type { LoadedRoute, RouteModule } from '../../runtime/src/types';
 import { ServerError } from '@qwik.dev/router/middleware/request-handler';
 
-function createMockServerRequestEvent(url = 'http://localhost:3000/test'): ServerRequestEvent {
-  const mockRequest = new Request(url);
+function createMockServerRequestEvent(
+  url = 'http://localhost:3000/test',
+  init?: RequestInit
+): ServerRequestEvent {
+  const mockRequest = new Request(url, init);
 
   return {
     mode: 'server',
@@ -318,6 +321,57 @@ describe('resolve-request-handler', () => {
       expect(renderHandler).toHaveBeenCalledOnce();
       expect(requestEv.status()).toBe(418);
       expect(requestEv.sharedMap.get(RequestEvHttpStatusMessage)).toBe('teapot');
+    });
+  });
+
+  describe('q-data redirects', () => {
+    it('should serialize external action redirects instead of following them as q-data', async () => {
+      const redirectUrl = 'https://auth.example.com/login';
+      const action = Object.assign(() => undefined, {
+        __brand: 'server_action',
+        __id: 'login-action',
+        __qrl: {
+          getHash: () => 'login-action',
+          call: vi.fn((_: unknown, __: unknown, ev: ReturnType<typeof createRequestEvent>) => {
+            throw ev.redirect(302, redirectUrl);
+          }),
+        },
+      });
+      const route: LoadedRoute = {
+        $routeName$: '/',
+        $params$: {},
+        $mods$: [
+          {
+            default: () => 'hi',
+            action,
+          } as RouteModule,
+        ],
+      };
+      const handlers = resolveRequestHandlers(undefined, route, 'POST', false, vi.fn(), true);
+      const requestEv = createRequestEvent(
+        createMockServerRequestEvent(
+          'http://localhost:3000/login/q-data.json?qaction=login-action',
+          {
+            body: JSON.stringify({}),
+            headers: { 'content-type': 'application/json' },
+            method: 'POST',
+          }
+        ),
+        route,
+        handlers,
+        '/',
+        vi.fn()
+      );
+
+      await requestEv.next();
+
+      expect(requestEv.status()).toBe(200);
+      expect(requestEv.headers.get('Location')).toBeNull();
+      expect(requestEv.sharedMap.get(RequestEvShareQData)).toMatchObject({
+        redirect: redirectUrl,
+        href: '/login/',
+        action: 'login-action',
+      });
     });
   });
 });
