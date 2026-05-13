@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ssrCreateContainer } from './ssr-container';
-import { QStyle, VNodeDataChar, encodeVNodeDataString } from './qwik-copy';
+import { ELEMENT_KEY, QStyle, VNodeDataChar, encodeVNodeDataString } from './qwik-copy';
 import { VNodeDataFlag, type RenderToStreamOptions } from './types';
 import { OPEN_FRAGMENT, CLOSE_FRAGMENT } from './vnode-data';
 import { StreamHandler } from './ssr-stream-handler';
@@ -110,6 +110,60 @@ describe('SSR Container', () => {
     );
     expect(vnodeContent).toContain(
       `${VNodeDataChar.SEPARATOR_CHAR}${encodedValue}${VNodeDataChar.SEPARATOR_CHAR}`
+    );
+  });
+
+  it('should encode vnode keys with reserved vnode-data characters in emitVNodeData', () => {
+    const writer = {
+      chunks: [] as string[],
+      write(text: string) {
+        this.chunks.push(text);
+      },
+      toString() {
+        return this.chunks.join('');
+      },
+    };
+
+    const container = ssrCreateContainer({
+      tagName: 'div',
+      writer,
+      streamHandler: new StreamHandler({} as RenderToStreamOptions, {
+        firstFlush: 0,
+        render: 0,
+        snapshot: 0,
+      }),
+    });
+    container.openContainer();
+
+    const mockRoot = {};
+    container.serializationCtx.$roots$.push(mockRoot);
+
+    const key = '/backend/data/tables?layer=silver&mode=a=b@c;d<e>|x';
+    (container as any).vNodeDatas = [
+      [
+        VNodeDataFlag.SERIALIZE | VNodeDataFlag.VIRTUAL_NODE,
+        { [ELEMENT_KEY]: key },
+        OPEN_FRAGMENT,
+        CLOSE_FRAGMENT,
+      ],
+    ];
+
+    (container as any).emitVNodeData();
+
+    const output = writer.toString();
+    const vnodeStart = output.indexOf('<script type="qwik/vnode" :="">');
+    const vnodeEnd = output.indexOf('</script>', vnodeStart);
+    const vnodeContent = output.substring(
+      vnodeStart + '<script type="qwik/vnode" :="">'.length,
+      vnodeEnd
+    );
+    const encodedKey = encodeVNodeDataString(encodeURIComponent(key));
+
+    expect(vnodeContent).toContain(
+      `${VNodeDataChar.KEY_CHAR}${VNodeDataChar.SEPARATOR_CHAR}${encodedKey}${VNodeDataChar.SEPARATOR_CHAR}`
+    );
+    expect(vnodeContent).not.toContain(
+      `${VNodeDataChar.KEY_CHAR}${VNodeDataChar.SEPARATOR_CHAR}${key}${VNodeDataChar.SEPARATOR_CHAR}`
     );
   });
 });

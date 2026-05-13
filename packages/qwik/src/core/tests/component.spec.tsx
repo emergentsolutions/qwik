@@ -3835,7 +3835,7 @@ describe.each([
           '北京, China',
           '|, Separator',
           '||, Double Separator',
-          'reserved?query=value@example',
+          '/backend/data/tables?layer=silver&mode=a=b@c;d<e>|x',
         ];
         return (
           <div>

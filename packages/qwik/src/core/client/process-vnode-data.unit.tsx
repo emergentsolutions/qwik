@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDocument, mockAttachShadow } from '../../testing/document';
 import '../../testing/vdom-diff.unit-util';
-import { VNodeDataSeparator } from '../shared/vnode-data-types';
+import { VNodeDataChar, VNodeDataSeparator } from '../shared/vnode-data-types';
 import { getDomContainer } from './dom-container';
 import { findVDataSectionEnd, processVNodeData } from './process-vnode-data';
 import type { ClientContainer } from './types';
@@ -9,6 +9,7 @@ import { QContainerValue } from '../shared/types';
 import { QContainerAttr } from '../shared/utils/markers';
 import { vnode_getFirstChild } from './vnode-utils';
 import { Fragment } from '@qwik.dev/core';
+import { encodeVNodeDataString } from '../shared/utils/character-escaping';
 
 describe('processVnodeData', () => {
   it('should process shadow root container', () => {
@@ -110,6 +111,27 @@ describe('processVnodeData', () => {
         </body>
       </html>
     );
+  });
+  it('should materialize encoded vnode keys with reserved vnode-data characters', () => {
+    const key = '/backend/data/tables?layer=silver&mode=a=b@c;d<e>|x';
+    const encodedKey = encodeVNodeDataString(encodeURIComponent(key));
+    const [container] = process(`
+      <html q:container="paused">
+        <head :></head>
+        <body :>
+          <section :>Content</section>
+          ${encodeVNode({
+            2: `${VNodeDataChar.OPEN_CHAR}${VNodeDataChar.KEY_CHAR}${VNodeDataChar.SEPARATOR_CHAR}${encodedKey}${VNodeDataChar.SEPARATOR_CHAR}${VNodeDataChar.CLOSE_CHAR}`,
+          })}
+        </body>
+      </html>
+    `);
+
+    const head = vnode_getFirstChild(container.rootVNode)!;
+    const body = head.nextSibling!;
+    const keyedVirtualNode = vnode_getFirstChild(body)!;
+
+    expect((keyedVirtualNode as { key: string | null }).key).toBe(key);
   });
   describe('nested containers', () => {
     it('should parse', () => {
