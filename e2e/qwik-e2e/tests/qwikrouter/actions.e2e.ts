@@ -33,6 +33,24 @@ test.describe('actions', () => {
         await expect(finished).toContainText('true');
       });
     });
+
+    test.describe('multiple-actions', () => {
+      test('should resolve simultaneous action submissions independently', async ({ page }) => {
+        await page.goto('/qwikrouter-test/actions/multiple-actions/');
+
+        await page.locator('#multiple-actions-button').click();
+
+        await expect(page.locator('#multiple-actions-joined')).toHaveText(
+          '{"first":{"action":"first","payload":{"value":"first"}},"second":{"action":"second","payload":{"value":"second"}}}'
+        );
+        await expect(page.locator('#multiple-actions-first')).toHaveText(
+          '{"action":"first","payload":{"value":"first"}}'
+        );
+        await expect(page.locator('#multiple-actions-second')).toHaveText(
+          '{"action":"second","payload":{"value":"second"}}'
+        );
+      });
+    });
   });
 
   function MPA_and_SPA_tests() {

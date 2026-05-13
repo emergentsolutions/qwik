@@ -46,6 +46,7 @@ import type {
   RequestEvent,
   RequestEventAction,
   RequestEventBase,
+  RouteAction,
   RouteActionResolver,
   RouteLocation,
   ServerConfig,
@@ -62,6 +63,43 @@ import type {
   ZodDataValidator,
 } from './types';
 import { useAction, useLocation, useQwikRouterEnv } from './use-functions';
+
+const actionRunQueues = /*#__PURE__*/ new WeakMap<RouteAction, Promise<unknown>>();
+
+const waitForActionNavigation = (loc: RouteLocation): Promise<void> =>
+  new Promise((resolve) => {
+    const check = () => {
+      if (loc.isNavigating) {
+        setTimeout(check, 0);
+      } else {
+        resolve();
+      }
+    };
+    check();
+  });
+
+const queueActionRun = <T>(
+  action: RouteAction,
+  loc: RouteLocation,
+  run: () => Promise<T>
+): Promise<T> => {
+  const previous = actionRunQueues.get(action);
+  const runWhenReady = async () => {
+    if (previous) {
+      await waitForActionNavigation(loc);
+    }
+    return run();
+  };
+  const queued = previous ? previous.then(runWhenReady, runWhenReady) : runWhenReady();
+  actionRunQueues.set(
+    action,
+    queued.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return queued;
+};
 
 /** @internal */
 export const routeActionQrl = ((
@@ -118,41 +156,43 @@ Action.run() can only be called on the browser, for example when a user clicks a
       } else {
         data = input;
       }
-      return new Promise<RouteActionResolver>((resolve) => {
-        if (data instanceof FormData) {
-          state.formData = data;
-        }
-        state.submitted = true;
-        state.isRunning = true;
-        loc.isNavigating = true;
-        currentAction.value = {
-          data: data as Record<string, unknown>,
-          id,
-          resolve: noSerialize(resolve),
-        };
-      }).then(({ result, status }) => {
-        state.isRunning = false;
-        state.status = status;
-        state.value = result;
-        if (form) {
-          if (form.getAttribute('data-spa-reset') === 'true') {
-            form.reset();
+      return queueActionRun(currentAction, loc, () =>
+        new Promise<RouteActionResolver>((resolve) => {
+          if (data instanceof FormData) {
+            state.formData = data;
           }
-          const detail = { status, value: result } satisfies FormSubmitCompletedDetail<unknown>;
-          form.dispatchEvent(
-            new CustomEvent('submitcompleted', {
-              bubbles: false,
-              cancelable: false,
-              composed: false,
-              detail: detail,
-            })
-          );
-        }
-        return {
-          status: status,
-          value: result,
-        };
-      });
+          state.submitted = true;
+          state.isRunning = true;
+          loc.isNavigating = true;
+          currentAction.value = {
+            data: data as Record<string, unknown>,
+            id,
+            resolve: noSerialize(resolve),
+          };
+        }).then(({ result, status }) => {
+          state.isRunning = false;
+          state.status = status;
+          state.value = result;
+          if (form) {
+            if (form.getAttribute('data-spa-reset') === 'true') {
+              form.reset();
+            }
+            const detail = { status, value: result } satisfies FormSubmitCompletedDetail<unknown>;
+            form.dispatchEvent(
+              new CustomEvent('submitcompleted', {
+                bubbles: false,
+                cancelable: false,
+                composed: false,
+                detail: detail,
+              })
+            );
+          }
+          return {
+            status: status,
+            value: result,
+          };
+        })
+      );
     });
     initialState.submit = submit;
 
