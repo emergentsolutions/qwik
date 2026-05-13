@@ -523,6 +523,37 @@ describe.each([
   });
 
   describe(render.name + ': queue', () => {
+    it('should commit visible task updates before the next visible task runs', async () => {
+      (globalThis as any).log = [] as string[];
+      const Counter = component$(() => {
+        const state = useSignal('initial');
+        const buttonRef = useSignal<Element>();
+        useVisibleTask$(() => {
+          (globalThis as any).log.push('first');
+          state.value = 'updated';
+        });
+        useVisibleTask$(() => {
+          const value = buttonRef.value?.textContent;
+          (globalThis as any).log.push(`second:${value}`);
+        });
+        return (
+          <button ref={buttonRef} id="visible-task-value">
+            {state.value}
+          </button>
+        );
+      });
+
+      const { container, document } = await render(<Counter />, { debug });
+      if (render === ssrRenderToDom) {
+        await trigger(document.body, 'button', 'qvisible');
+      } else {
+        await waitForDrain(container);
+      }
+      await waitForDrain(container);
+
+      expect((globalThis as any).log).toEqual(['first', 'second:updated']);
+    });
+
     it('should execute dependant visible tasks', async () => {
       (globalThis as any).log = [] as string[];
       const Counter = component$(() => {

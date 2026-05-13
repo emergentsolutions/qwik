@@ -12,6 +12,7 @@ import {
   SetAttributeOperation,
   SetTextOperation,
 } from '../vnode/types/dom-vnode-operation';
+import { ChoreBits } from '../vnode/enums/chore-bits.enum';
 import type { Cursor } from './cursor';
 import { getCursorData, type CursorData } from './cursor-props';
 
@@ -30,7 +31,7 @@ export function executeFlushPhase(cursor: Cursor, container: Container): void {
     _flushJournal(journal);
     cursorData.journal = null;
   }
-  executeAfterFlush(container, cursorData);
+  executeAfterFlush(cursor, container, cursorData);
 }
 
 let _insertBefore: typeof Element.prototype.insertBefore | null = null;
@@ -181,7 +182,7 @@ export function _flushJournal(journal: VNodeJournal): void {
   flush();
 }
 
-function executeAfterFlush(container: Container, cursorData: CursorData): void {
+function executeAfterFlush(cursor: Cursor, container: Container, cursorData: CursorData): void {
   const visibleTasks = cursorData.afterFlushTasks;
   if (!visibleTasks || visibleTasks.length === 0) {
     cursorData.afterFlushTasks = null;
@@ -199,12 +200,19 @@ function executeAfterFlush(container: Container, cursorData: CursorData): void {
     const result = runTask(task, container, task.$el$);
     if (isPromise(result)) {
       visibleTaskPromise = visibleTaskPromise ? visibleTaskPromise.then(() => result) : result;
+    } else if (cursor.dirty & ChoreBits.DIRTY_MASK) {
+      cursorData.afterFlushTasks = i + 1 < visibleTasks.length ? visibleTasks.slice(i + 1) : null;
+      break;
     }
   }
   if (visibleTaskPromise) {
     (cursorData.extraPromises ||= []).push(visibleTaskPromise);
+    cursorData.afterFlushTasks = null;
+    return;
   }
-  cursorData.afterFlushTasks = null;
+  if (!(cursor.dirty & ChoreBits.DIRTY_MASK)) {
+    cursorData.afterFlushTasks = null;
+  }
 }
 
 const isBooleanAttr = (element: Element, key: string): boolean => {

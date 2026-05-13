@@ -237,11 +237,15 @@ function finishWalk(
   isServer: boolean
 ): void {
   if (!(cursor.dirty & ChoreBits.DIRTY_MASK)) {
-    removeCursorFromQueue(cursor, container);
     DEBUG && console.warn('walkCursor: cursor done', cursor.toString());
     if (!isServer) {
       executeFlushPhase(cursor, container);
+      if (cursor.dirty & ChoreBits.DIRTY_MASK) {
+        cursorData.position ||= cursor;
+        return;
+      }
     }
+    removeCursorFromQueue(cursor, container);
 
     resolveCursorBoundaries(cursorData);
 
