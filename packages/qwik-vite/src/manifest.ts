@@ -336,7 +336,7 @@ export function computeTotals(graph: QwikManifest['bundles']): void {
     }
   }
 
-  // 2) Build DAG of SCCs
+  // 2) Build SCC dependency links
   // sccIndex: which SCC a node belongs to
   const sccIndex = new Map<string, number>();
   sccList.forEach((comp, i) => {
@@ -345,25 +345,24 @@ export function computeTotals(graph: QwikManifest['bundles']): void {
     }
   });
 
-  // Create adjacency for the SCC graph
-  const sccDAG: Set<number>[] = Array.from({ length: sccList.length }, () => new Set());
+  const sccDeps: Set<number>[] = Array.from({ length: sccList.length }, () => new Set());
   for (const v of Object.keys(graph)) {
     const i = sccIndex.get(v)!;
     for (const w of graph[v].imports || []) {
       const j = sccIndex.get(w)!;
       if (i !== j) {
-        sccDAG[i].add(j);
+        sccDeps[i].add(j);
       }
     }
   }
 
-  // 3) Topological sort the SCC DAG
+  // 3) Topological sort the SCC dependencies
   const visited = new Set<number>();
   const order: number[] = [];
 
   function dfsSCC(u: number) {
     visited.add(u);
-    for (const v of sccDAG[u]) {
+    for (const v of sccDeps[u]) {
       if (!visited.has(v)) {
         dfsSCC(v);
       }
@@ -394,7 +393,7 @@ export function computeTotals(graph: QwikManifest['bundles']): void {
   for (let k = order.length - 1; k >= 0; k--) {
     const sccId = order[k];
     let total = sccTotals[sccId];
-    for (const child of sccDAG[sccId]) {
+    for (const child of sccDeps[sccId]) {
       total += sccTotals[child];
     }
     sccTotals[sccId] = total;
@@ -412,6 +411,7 @@ export function computeTotals(graph: QwikManifest['bundles']): void {
 const preloaderRegex = /[/\\](core|qwik)[/\\]dist[/\\]preloader\.(|c|m)js$/;
 const coreRegex = /[/\\](core|qwik)[/\\]dist[/\\]core(\.min|\.prod)?\.(|c|m)js$/;
 const qwikLoaderRegex = /[/\\](core|qwik)[/\\](dist[/\\])?qwikloader(\.debug)?\.[^/]*js$/;
+const handlersRegex = /[/\\](core|qwik)[/\\](handlers|dist[/\\]core(\.prod|\.min)?)\.[cm]js$/;
 /**
  * Generates the Qwik build manifest from the Rollup output bundles. It also figures out the bundle
  * files for the preloader, core, qwikloader and handlers. This information is used during SSR.
@@ -468,8 +468,23 @@ export function generateManifestFromBundles(
     if (outputBundle.name === 'preloader') {
       preloaderBundleName = bundleFileName;
     }
-    if (outputBundle.name === 'handlers') {
-      qwikHandlersName = bundleFileName;
+    if (outputBundle.type === 'chunk') {
+      const ids = outputBundle.moduleIds || Object.keys(outputBundle.modules);
+      const hasHandlerOrigin =
+        outputBundle.facadeModuleId != null && handlersRegex.test(outputBundle.facadeModuleId);
+      const hasHandlerModule = ids.some(
+        (m) => handlersRegex.test(m) || m.endsWith('@qwik-handlers')
+      );
+      const hasCoreModule = ids.some((m) => coreRegex.test(m));
+      const hasHandlerExport = outputBundle.exports.some((symbol) => extraSymbols.has(symbol));
+      if (
+        outputBundle.name === 'handlers' ||
+        hasHandlerOrigin ||
+        hasHandlerModule ||
+        (hasCoreModule && hasHandlerExport)
+      ) {
+        qwikHandlersName = bundleFileName;
+      }
     }
   }
   // We need to find our QRL exports

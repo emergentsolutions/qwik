@@ -359,4 +359,28 @@ describe('convertManifestToBundleGraph', () => {
       ]
     `);
   });
+
+  test(`keeps core handler mappings when the handler chunk name changes`, () => {
+    const bundles = structuredClone(outputBundles.bundles);
+    const handlers = bundles['build/handlers.js'];
+    handlers.name = 'qwik-core';
+
+    const manifest = generateManifestFromBundles(
+      path as any,
+      outputBundles.segments as any,
+      [],
+      bundles as any,
+      { rootDir: '/', outDir: '/' } as any,
+      console.error,
+      (p) => path.relative('build', p)
+    );
+
+    expect(manifest.mapping._run).toBe('handlers.js');
+    expect(manifest.mapping._task).toBe('handlers.js');
+    expect(manifest.symbols._run).toMatchObject({
+      displayName: '_run',
+      hash: '_run',
+      canonicalFilename: '',
+    });
+  });
 });
