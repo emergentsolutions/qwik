@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createRequestEvent } from './request-event';
 import type { ServerRequestEvent } from './types';
-import type { LoadedRoute } from '../../runtime/src/types';
+import type { LoadedRoute, LoaderInternal } from '../../runtime/src/types';
 import { RedirectMessage, ServerError } from '@qwik.dev/router/middleware/request-handler';
 
 function createMockServerRequestEvent(url = 'http://localhost:3000/test'): ServerRequestEvent {
@@ -157,5 +157,44 @@ describe('request-event redirect', () => {
     expect(error).toBeInstanceOf(ServerError);
     expect(error.status).toBe(418);
     expect(error.data).toBe('teapot');
+  });
+});
+
+describe('request-event resolveValue', () => {
+  it('should lazily execute a loader before loader middleware has run', async () => {
+    const requestEv = createMockRequestEvent();
+    const loaderCall = vi.fn(async () => 'loader-value');
+    const loader = {
+      __brand: 'server_loader',
+      __id: 'lazy-loader',
+      __qrl: {
+        call: loaderCall,
+        getHash: () => 'lazy-loader',
+      },
+      __serializationStrategy: undefined,
+    } as unknown as LoaderInternal;
+
+    await expect(requestEv.resolveValue(loader)).resolves.toBe('loader-value');
+
+    expect(loaderCall).toHaveBeenCalledOnce();
+  });
+
+  it('should reuse a loader result when resolveValue is called repeatedly', async () => {
+    const requestEv = createMockRequestEvent();
+    const loaderCall = vi.fn(async () => undefined);
+    const loader = {
+      __brand: 'server_loader',
+      __id: 'undefined-loader',
+      __qrl: {
+        call: loaderCall,
+        getHash: () => 'undefined-loader',
+      },
+      __serializationStrategy: undefined,
+    } as unknown as LoaderInternal;
+
+    await requestEv.resolveValue(loader);
+    await requestEv.resolveValue(loader);
+
+    expect(loaderCall).toHaveBeenCalledOnce();
   });
 });

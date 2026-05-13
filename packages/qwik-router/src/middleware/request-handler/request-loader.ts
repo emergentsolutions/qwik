@@ -1,5 +1,10 @@
 import type { QRL } from '@qwik.dev/core';
-import { _verifySerializable, isDev, type SerializationStrategy } from '@qwik.dev/core/internal';
+import {
+  _UNINITIALIZED,
+  _verifySerializable,
+  isDev,
+  type SerializationStrategy,
+} from '@qwik.dev/core/internal';
 import type { DataValidator, LoaderInternal, ValidatorReturn } from '../../runtime/src/types';
 import type { RequestEvent, RequestEventBase, RequestEventLoader } from './types';
 
@@ -12,6 +17,10 @@ export async function getRouteLoaderPromise<
   requestEv: TRequestEvent
 ) {
   const loaderId = loader.__id;
+  if (loaderId in loaders && loaders[loaderId] !== _UNINITIALIZED) {
+    return loaders[loaderId];
+  }
+
   loaders[loaderId] = runValidators(
     requestEv,
     loader.__validators,

@@ -117,6 +117,8 @@ export interface RequestEvent<PLATFORM = QwikRouterPlatform> extends RequestEven
 export interface RequestEventAction<PLATFORM = QwikRouterPlatform> extends RequestEventCommon<PLATFORM> {
     // (undocumented)
     fail: <T extends Record<string, any>>(status: number, returnData: T) => FailReturn<T>;
+    // (undocumented)
+    resolveValue: ResolveValue;
 }
 
 // @public (undocumented)
@@ -164,8 +166,6 @@ export interface RequestEventCommon<PLATFORM = QwikRouterPlatform> extends Reque
 export interface RequestEventLoader<PLATFORM = QwikRouterPlatform> extends RequestEventAction<PLATFORM> {
     // (undocumented)
     defer: <T>(returnData: Promise<T> | (() => Promise<T>)) => DeferReturn<T>;
-    // (undocumented)
-    resolveValue: ResolveValue;
 }
 
 // Warning: (ae-internal-missing-underscore) The name "RequestEvShareQData" should be prefixed with an underscore because the declaration is marked as @internal

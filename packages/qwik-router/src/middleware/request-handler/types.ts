@@ -483,6 +483,7 @@ export interface RequestEventAction<
   PLATFORM = QwikRouterPlatform,
 > extends RequestEventCommon<PLATFORM> {
   fail: <T extends Record<string, any>>(status: number, returnData: T) => FailReturn<T>;
+  resolveValue: ResolveValue;
 }
 
 /** @public */
@@ -492,7 +493,6 @@ export type DeferReturn<T> = () => Promise<T>;
 export interface RequestEventLoader<
   PLATFORM = QwikRouterPlatform,
 > extends RequestEventAction<PLATFORM> {
-  resolveValue: ResolveValue;
   defer: <T>(returnData: Promise<T> | (() => Promise<T>)) => DeferReturn<T>;
 }
 

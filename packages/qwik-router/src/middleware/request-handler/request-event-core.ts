@@ -216,12 +216,7 @@ export function createRequestEventWithDeps(
       // create user request event, which is a narrowed down request context
       const id = loaderOrAction.__id;
       if (loaderOrAction.__brand === 'server_loader') {
-        if (!(id in loaders)) {
-          throw new Error(
-            'You can not get the returned data of a loader that has not been executed for this request.'
-          );
-        }
-        if (loaders[id] === _UNINITIALIZED) {
+        if (!(id in loaders) || loaders[id] === _UNINITIALIZED) {
           await deps.getRouteLoaderPromise(
             loaderOrAction,
             loaders,

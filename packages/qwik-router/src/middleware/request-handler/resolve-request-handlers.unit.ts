@@ -9,8 +9,11 @@ import { checkCSRF } from './resolve-request-handlers';
 import type { LoadedRoute, RouteModule } from '../../runtime/src/types';
 import { ServerError } from '@qwik.dev/router/middleware/request-handler';
 
-function createMockServerRequestEvent(url = 'http://localhost:3000/test'): ServerRequestEvent {
-  const mockRequest = new Request(url);
+function createMockServerRequestEvent(
+  url = 'http://localhost:3000/test',
+  init?: RequestInit
+): ServerRequestEvent {
+  const mockRequest = new Request(url, init);
 
   return {
     mode: 'server',
@@ -318,6 +321,65 @@ describe('resolve-request-handler', () => {
       expect(renderHandler).toHaveBeenCalledOnce();
       expect(requestEv.status()).toBe(418);
       expect(requestEv.sharedMap.get(RequestEvHttpStatusMessage)).toBe('teapot');
+    });
+  });
+
+  describe('action loader values', () => {
+    it('should let actions resolve route loader values before loader middleware runs', async () => {
+      const loaderCall = vi.fn(async () => 'loader-value');
+      const loader = Object.assign(() => undefined, {
+        __brand: 'server_loader',
+        __id: 'lazy-loader',
+        __qrl: {
+          call: loaderCall,
+          getHash: () => 'lazy-loader',
+        },
+        __serializationStrategy: undefined,
+      });
+      const actionCall = vi.fn(
+        async (_: unknown, __: unknown, ev: ReturnType<typeof createRequestEvent>) => ({
+          value: await ev.resolveValue(loader as any),
+        })
+      );
+      const action = Object.assign(() => undefined, {
+        __brand: 'server_action',
+        __id: 'load-action',
+        __qrl: {
+          call: actionCall,
+          getHash: () => 'load-action',
+        },
+      });
+      const route: LoadedRoute = {
+        $routeName$: '/',
+        $params$: {},
+        $mods$: [
+          {
+            default: () => 'hi',
+            action,
+            loader,
+          } as RouteModule,
+        ],
+      };
+      const handlers = resolveRequestHandlers(undefined, route, 'POST', false, vi.fn(), false);
+      const requestEv = createRequestEvent(
+        createMockServerRequestEvent('http://localhost:3000/load/?qaction=load-action', {
+          body: JSON.stringify({}),
+          headers: { 'content-type': 'application/json' },
+          method: 'POST',
+        }),
+        route,
+        handlers,
+        '/',
+        vi.fn()
+      );
+
+      await requestEv.next();
+
+      await expect(requestEv.resolveValue(action as any)).resolves.toEqual({
+        value: 'loader-value',
+      });
+      expect(actionCall).toHaveBeenCalledOnce();
+      expect(loaderCall).toHaveBeenCalledOnce();
     });
   });
 });
