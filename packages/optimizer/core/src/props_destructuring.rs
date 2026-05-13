@@ -17,6 +17,7 @@ struct PropsDestructuring<'a> {
 	pub identifiers: HashMap<Id, ast::Expr>,
 	pub global_collect: &'a mut GlobalCollect,
 	pub core_module: &'a Atom,
+	default_index: usize,
 }
 
 pub fn transform_props_destructuring(
@@ -33,6 +34,7 @@ pub fn transform_props_destructuring(
 		identifiers: HashMap::new(),
 		global_collect,
 		core_module,
+		default_index: 0,
 	});
 }
 
@@ -59,10 +61,15 @@ enum TransformInit {
 }
 
 impl<'a> PropsDestructuring<'a> {
+	fn create_default_ident(&mut self, local: &ast::Ident) -> ast::Ident {
+		self.default_index += 1;
+		private_ident!(format!("_{}_default_{}", local.sym, self.default_index))
+	}
+
 	fn transform_component_props(&mut self, arrow: &mut ast::ArrowExpr) {
 		if let Some(ast::Pat::Object(obj)) = arrow.params.first() {
 			let new_ident = private_ident!("_rawProps");
-			if let Some((rest_id_opt, local)) =
+			if let Some((rest_id_opt, local, defaults)) =
 				transform_pat(ast::Expr::Ident(new_ident.clone()), obj, self)
 			{
 				if let Some(rest_id) = rest_id_opt {
@@ -76,6 +83,7 @@ impl<'a> PropsDestructuring<'a> {
 						omit,
 					);
 				}
+				insert_default_decls(arrow, defaults);
 				for (id, _, expr) in local {
 					self.identifiers.insert(id, expr);
 				}
@@ -220,9 +228,14 @@ impl<'a> PropsDestructuring<'a> {
 									}
 								}
 								ast::Pat::Object(obj_pat) => {
-									if let Some((rest_id, local)) =
+									if let Some((rest_id, local, defaults)) =
 										transform_pat(new_ref.clone(), obj_pat, self)
 									{
+										let mut insert_index = index + 1 + inserts.len();
+										for default in defaults {
+											inserts.push((insert_index, default));
+											insert_index += 1;
+										}
 										if let Some(rest_id) = rest_id {
 											let omit_fn = self
 												.global_collect
@@ -233,7 +246,7 @@ impl<'a> PropsDestructuring<'a> {
 											let element = create_omit_props(
 												&omit_fn, &rest_id, new_ref, omit,
 											);
-											inserts.push((index + 1 + inserts.len(), element));
+											inserts.push((insert_index, element));
 										}
 										for (id, _, expr) in local {
 											self.identifiers.insert(id, expr);
@@ -357,13 +370,14 @@ impl<'a> VisitMut for PropsDestructuring<'a> {
 	}
 }
 
-type TransformPatReturn = (Option<Id>, Vec<(Id, Atom, ast::Expr)>);
+type TransformPatReturn = (Option<Id>, Vec<(Id, Atom, ast::Expr)>, Vec<ast::Stmt>);
 fn transform_pat(
 	new_ident: ast::Expr,
 	obj: &ast::ObjectPat,
 	props_transform: &mut PropsDestructuring,
 ) -> Option<TransformPatReturn> {
 	let mut local = vec![];
+	let mut defaults = vec![];
 	let mut skip = false;
 	let mut rest_id = None;
 	for prop in &obj.props {
@@ -375,20 +389,32 @@ fn transform_pat(
 					span: DUMMY_SP,
 				});
 				if let Some(value) = &v.value {
-					if is_const_expr(value.as_ref(), props_transform.global_collect, None) {
-						local.push((
-							id!(v.key),
-							v.key.sym.clone(),
-							ast::Expr::Bin(ast::BinExpr {
-								span: DUMMY_SP,
-								op: ast::BinaryOp::NullishCoalescing,
-								left: Box::new(access),
-								right: value.clone(),
-							}),
-						));
-					} else {
-						skip = true;
-					}
+					let right =
+						if is_const_expr(value.as_ref(), props_transform.global_collect, None) {
+							value.clone()
+						} else {
+							let default_ident = props_transform.create_default_ident(&v.key);
+							defaults.push(create_default_decl(
+								default_ident.clone(),
+								ast::Expr::Bin(ast::BinExpr {
+									span: DUMMY_SP,
+									op: ast::BinaryOp::NullishCoalescing,
+									left: Box::new(access.clone()),
+									right: value.clone(),
+								}),
+							));
+							Box::new(ast::Expr::Ident(default_ident))
+						};
+					local.push((
+						id!(v.key),
+						v.key.sym.clone(),
+						ast::Expr::Bin(ast::BinExpr {
+							span: DUMMY_SP,
+							op: ast::BinaryOp::NullishCoalescing,
+							left: Box::new(access),
+							right,
+						}),
+					));
 				} else {
 					local.push((id!(v.key), v.key.sym.clone(), access));
 				}
@@ -433,25 +459,40 @@ fn transform_pat(
 							right: value,
 							..
 						}) => {
-							if is_const_expr(value.as_ref(), props_transform.global_collect, None) {
-								let access = ast::Expr::Member(ast::MemberExpr {
-									obj: Box::new(new_ident.clone()),
-									prop,
-									span: DUMMY_SP,
-								});
-								local.push((
-									id!(ident.id),
-									key_atom.clone(),
+							let access = ast::Expr::Member(ast::MemberExpr {
+								obj: Box::new(new_ident.clone()),
+								prop,
+								span: DUMMY_SP,
+							});
+							let right = if is_const_expr(
+								value.as_ref(),
+								props_transform.global_collect,
+								None,
+							) {
+								value.clone()
+							} else {
+								let default_ident = props_transform.create_default_ident(&ident.id);
+								defaults.push(create_default_decl(
+									default_ident.clone(),
 									ast::Expr::Bin(ast::BinExpr {
 										span: DUMMY_SP,
 										op: ast::BinaryOp::NullishCoalescing,
-										left: Box::new(access),
+										left: Box::new(access.clone()),
 										right: value.clone(),
 									}),
 								));
-							} else {
-								skip = true;
-							}
+								Box::new(ast::Expr::Ident(default_ident))
+							};
+							local.push((
+								id!(ident.id),
+								key_atom.clone(),
+								ast::Expr::Bin(ast::BinExpr {
+									span: DUMMY_SP,
+									op: ast::BinaryOp::NullishCoalescing,
+									left: Box::new(access),
+									right,
+								}),
+							));
 						}
 						_ => {
 							skip = true;
@@ -474,7 +515,41 @@ fn transform_pat(
 		return None;
 	}
 	// Allow case with only rest binding (no local fields)
-	Some((rest_id, local))
+	Some((rest_id, local, defaults))
+}
+
+fn create_default_decl(ident: ast::Ident, init: ast::Expr) -> ast::Stmt {
+	ast::Stmt::Decl(ast::Decl::Var(Box::new(ast::VarDecl {
+		kind: ast::VarDeclKind::Const,
+		decls: vec![ast::VarDeclarator {
+			definite: false,
+			span: DUMMY_SP,
+			init: Some(Box::new(init)),
+			name: ast::Pat::Ident(ast::BindingIdent::from(ident)),
+		}],
+		..Default::default()
+	})))
+}
+
+fn insert_default_decls(arrow: &mut ast::ArrowExpr, defaults: Vec<ast::Stmt>) {
+	if defaults.is_empty() {
+		return;
+	}
+	match &mut arrow.body {
+		box ast::BlockStmtOrExpr::BlockStmt(block) => {
+			for (index, stmt) in defaults.into_iter().enumerate() {
+				block.stmts.insert(index, stmt);
+			}
+		}
+		box ast::BlockStmtOrExpr::Expr(ref expr) => {
+			let mut stmts = defaults;
+			stmts.push(create_return_stmt(expr.clone()));
+			arrow.body = Box::new(ast::BlockStmtOrExpr::BlockStmt(ast::BlockStmt {
+				stmts,
+				..Default::default()
+			}));
+		}
+	}
 }
 
 fn transform_rest(

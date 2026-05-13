@@ -26,6 +26,12 @@ import { WrappedSignalImpl } from '../reactive-primitives/impl/wrapped-signal-im
 const debug = false; //true;
 Error.stackTraceLimit = 100;
 
+const getDefaultTaskValue = (): number => {
+  (globalThis as any).defaultPropDefaultCalls =
+    ((globalThis as any).defaultPropDefaultCalls ?? 0) + 1;
+  return 0;
+};
+
 describe.each([
   { render: ssrRenderToDom }, //
   { render: domRender }, //
@@ -219,6 +225,62 @@ describe.each([
         </Component>
       );
       await getTestPlatform().flush();
+    });
+    it('should rerun when tracking destructured prop with function default', async () => {
+      (globalThis as any).defaultPropLogs = [] as string[];
+
+      const ConstantDefault = component$(({ value = 0 }: { value?: number }) => {
+        useTask$(({ track }) => {
+          (globalThis as any).defaultPropLogs.push(`constant:${track(() => value)}`);
+        });
+        return <div id="constant-default">{value}</div>;
+      });
+
+      const FunctionDefault = component$(
+        ({ value = getDefaultTaskValue() }: { value?: number }) => {
+          useTask$(({ track }) => {
+            (globalThis as any).defaultPropLogs.push(`function:${track(() => value)}`);
+          });
+          return <div id="function-default">{value}</div>;
+        }
+      );
+
+      const Counter = component$(() => {
+        const count = useSignal(0);
+        return (
+          <>
+            <button onClick$={() => count.value++}>Increment</button>
+            <ConstantDefault value={count.value} />
+            <FunctionDefault value={count.value} />
+          </>
+        );
+      });
+
+      const { container, document } = await render(<Counter />, { debug });
+      (globalThis as any).defaultPropLogs = [];
+
+      await trigger(document.body, 'button', 'click');
+      await waitForDrain(container);
+
+      expect((globalThis as any).defaultPropLogs).toEqual(['constant:1', 'function:1']);
+      (globalThis as any).defaultPropLogs = undefined;
+    });
+    it('should evaluate destructured function default once per render', async () => {
+      (globalThis as any).defaultPropDefaultCalls = 0;
+
+      const FunctionDefault = component$(
+        ({ value = getDefaultTaskValue() }: { value?: number }) => {
+          useTask$(({ track }) => {
+            track(() => value);
+          });
+          return <div>{value + value}</div>;
+        }
+      );
+
+      await render(<FunctionDefault />, { debug });
+
+      expect((globalThis as any).defaultPropDefaultCalls).toBe(1);
+      (globalThis as any).defaultPropDefaultCalls = undefined;
     });
     it('should track store property', async () => {
       const Counter = component$(() => {
