@@ -1,3 +1,5 @@
+# ci-runner-exception: github-hosted-approved
+# reason: public repository cannot access the private Proxmox runner group
 # Workaround to cancel workflow runs from forked repositories
 name: Cancel
 on:
